@@ -1,10 +1,13 @@
 import type { AgentSpec } from '@truefoundry/trueforge-core/agent-session';
 import {
+  FailoverLLM,
   Sandbox,
   SkillMounter,
+  VercelAILLM,
   type AgentDefinition,
   type AgentTracing,
   type DaytonaSandboxEnvironment,
+  type ILLM,
   type McpConnection,
   type ModelParams,
   type SandboxProvider,
@@ -110,6 +113,74 @@ export async function getModelDetails({
     defaultModelParams: model.properties.max_output_tokens ? { max_tokens: model.properties.max_output_tokens } : {},
     modelProperties: { contextLength: model.properties.context_length },
     reasoningEfforts: model.properties.reasoning_efforts,
+  };
+}
+
+/** Local opt-in pair; the operator explicitly authorizes sharing requests with both providers. */
+export async function resolveTurnModel(
+  input: Parameters<typeof getModelDetails>[0] & {
+    logger: Logger;
+    signal: AbortSignal;
+    hybridPair: { primary: string; fallback: string } | undefined;
+  },
+) {
+  const resolved = await getModelDetails(input);
+  const { logger, signal, hybridPair } = input;
+  const primary = new VercelAILLM({ providerConfig: resolved.providerConfig, logger, signal });
+  let modelClient: ILLM = primary;
+  if (hybridPair !== undefined && input.name === hybridPair.primary) {
+    const alternate = await getModelDetails({ ...input, name: hybridPair.fallback });
+    const types = new Set([resolved.providerConfig.provider.type, alternate.providerConfig.provider.type]);
+    const primaryContext = resolved.modelProperties?.contextLength;
+    const alternateContext = alternate.modelProperties?.contextLength;
+    if (
+      !types.has('openai') ||
+      !types.has('together') ||
+      primaryContext === undefined ||
+      alternateContext === undefined ||
+      alternateContext < primaryContext
+    ) {
+      throw new HTTPException(422, {
+        message:
+          'Hybrid pair requires OpenAI and Together models with a fallback context window at least as large as the primary.',
+      });
+    }
+    modelClient = new FailoverLLM({
+      primary,
+      fallback: new VercelAILLM({ providerConfig: alternate.providerConfig, logger, signal }),
+      signal,
+      canFallback: body => {
+        // Do not send multimodal or structured-output requests to an unverified alternate.
+        if (body.response_format !== undefined && body.response_format.type !== 'text') {
+          return false;
+        }
+        if (
+          body.messages.some(
+            message => Array.isArray(message.content) && message.content.some(part => part.type !== 'text'),
+          )
+        ) {
+          return false;
+        }
+        const effort: unknown = Reflect.get(body, 'reasoning_effort');
+        if (
+          typeof effort === 'string' &&
+          effort !== 'none' &&
+          !alternate.reasoningEfforts?.some(value => value === effort)
+        ) {
+          return false;
+        }
+        const outputLimit = alternate.defaultModelParams.max_tokens;
+        const requested = body.max_completion_tokens ?? body.max_tokens;
+        return outputLimit === undefined || requested == null || requested <= outputLimit;
+      },
+      onFallback: () => logger.warn('Hybrid model failover', { primary: input.name, fallback: hybridPair.fallback }),
+    });
+  }
+  return {
+    modelClient,
+    defaultModelParams: resolved.defaultModelParams,
+    modelProperties: resolved.modelProperties,
+    providerType: resolved.providerConfig.provider.type,
   };
 }
 

@@ -100,6 +100,8 @@ export {
 export { ToolSet } from './mcp/ToolSet';
 
 // LLM contracts
+export { FailoverLLM } from './llm/FailoverLLM';
+export type { FailoverLLMConfig } from './llm/FailoverLLM';
 export type { AgentMetadata, ILLM, LLMCreateParams, LLMCreateParamsStreaming, LLMRequestOptions } from './llm/ILLM';
 export { ResponseFormatSchema, toOpenAIResponseFormat } from './llm/responseFormat';
 export type { ResponseFormat } from './llm/responseFormat';

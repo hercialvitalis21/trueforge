@@ -50,3 +50,16 @@ Use the `custom` provider type for vLLM, Ollama, a corporate gateway, or any oth
   configure. In the future, TrueForge will be able to pick among a set of models per turn or subagent based on task
   complexity, latency, and cost.
 </Note>
+
+## Local hybrid failover (experimental)
+
+In a standalone source installation, configure both OpenAI and Together in Settings → Models. Set both variables in `packages/trueforge/.env` and restart the server:
+
+```dotenv
+HYBRID_PRIMARY_MODEL=openai/gpt-5-4-mini
+HYBRID_FALLBACK_MODEL=together/deepseek-v4-1-flash-1017
+```
+
+Use the exact configured provider/model names, not the upstream model IDs. The example is based on the shipped catalog; verify your account has access. Select the primary model on the agent. Only that model is wrapped; other selections remain unchanged. Removing either variable disables failover. Hosted mode does not enable this feature.
+
+Setting both variables authorizes sending eligible conversation history, prompts and tool definitions/results to either provider. Confirm both providers are permitted for your data and support your agent's tools before enabling. The fallback must have a configured context window at least as large as the primary. Multimodal and structured-output requests, unsupported reasoning efforts, and requests exceeding a known fallback output limit do not switch. Failover only occurs for selected transient failures before any model chunk has been emitted; existing provider retries can delay switching. The server logs the selected pair when switching. Some existing runtime model labels and metrics still identify the configured primary, not the actual fallback. This is not automatic task routing or a production-ready multi-tenant policy.

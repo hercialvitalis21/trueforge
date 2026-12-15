@@ -49,7 +49,6 @@ import {
   rawSandboxId,
   redisKey,
   SandboxError,
-  VercelAILLM,
   withTimeout,
 } from '@truefoundry/trueforge-core/core';
 import {
@@ -115,9 +114,9 @@ import { validateSandboxFilePath } from '../runtime/sandboxFilePath';
 import {
   buildTurnSandbox,
   getMcpConnection,
-  getModelDetails,
   resolveSandboxEnvironment,
   resolveSandboxProvider,
+  resolveTurnModel,
 } from '../runtime/sessionResources';
 import { restoreTurnEventLog } from '../runtime/turnEventLogRestore';
 import { MAX_SESSION_TITLE_LENGTH } from '../schemas/session';
@@ -406,24 +405,19 @@ function createTurnResolver(deps: {
   const sessionId = session.session_id;
 
   return new TurnResourceResolver({
-    llm: async name => {
-      const resolved = await getModelDetails({
+    llm: name =>
+      resolveTurnModel({
         tenant_id,
         name,
         store: modelProviderStore,
         turnMetadata,
-      });
-      return {
-        modelClient: new VercelAILLM({
-          providerConfig: resolved.providerConfig,
-          logger,
-          signal,
-        }),
-        defaultModelParams: resolved.defaultModelParams,
-        modelProperties: resolved.modelProperties,
-        providerType: resolved.providerConfig.provider.type,
-      };
-    },
+        logger,
+        signal,
+        hybridPair:
+          configuration.STANDALONE && configuration.HYBRID_PRIMARY_MODEL && configuration.HYBRID_FALLBACK_MODEL
+            ? { primary: configuration.HYBRID_PRIMARY_MODEL, fallback: configuration.HYBRID_FALLBACK_MODEL }
+            : undefined,
+      }),
     mcp: async id => {
       if (id === TRUEFORGE_MCP_ID) {
         return trueforgeMcp === undefined ? undefined : withTurnSessionHeader(trueforgeMcp, sessionId);

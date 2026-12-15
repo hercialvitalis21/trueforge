@@ -694,6 +694,8 @@ export interface OIDCConfig {
 }
 
 export interface SharedServerConfiguration {
+  HYBRID_PRIMARY_MODEL: string | undefined;
+  HYBRID_FALLBACK_MODEL: string | undefined;
   /** Log level. Env: `LOG_LEVEL`. */
   LOG_LEVEL: string;
   /** Log one line per HTTP request (except `/healthz` and `/assets/`). Env: `ACCESS_LOGS`. Default true. */
@@ -967,6 +969,8 @@ export type StandaloneServerConfiguration = SharedServerConfiguration & {
    * Env: `SQLITE_PATH` (optional). Default: env-paths data dir + `db/db.sqlite`.
    */
   SQLITE_PATH: string;
+  SQLITE_EXPECTED_DATABASE_ID: string | undefined;
+  SQLITE_EXPECTED_RECOVERY_CHECKPOINT: string | undefined;
   /**
    * Parent directory for local sandbox roots (ULID children).
    * Derived: `{env-paths data}/sandboxes`.
@@ -1168,6 +1172,8 @@ const port = parsePort(getEnv('PORT'));
 const host = getEnv('HOST', { defaultValue: DEFAULT_HOST }) ?? DEFAULT_HOST;
 
 const shared: SharedServerConfiguration = {
+  HYBRID_PRIMARY_MODEL: getEnv('HYBRID_PRIMARY_MODEL'),
+  HYBRID_FALLBACK_MODEL: getEnv('HYBRID_FALLBACK_MODEL'),
   LOG_LEVEL: getEnv('LOG_LEVEL', { defaultValue: 'info' }) ?? 'info',
   ACCESS_LOGS: parseBoolean({ envKey: 'ACCESS_LOGS', raw: getEnv('ACCESS_LOGS'), defaultValue: true }),
   NODE_ENV: getEnv('NODE_ENV'),
@@ -1390,6 +1396,8 @@ const configuration: ServerConfiguration = standalone
       ...shared,
       STANDALONE: true,
       SQLITE_PATH: resolveSqlitePath(appDataDir),
+      SQLITE_EXPECTED_DATABASE_ID: getEnv('SQLITE_EXPECTED_DATABASE_ID'),
+      SQLITE_EXPECTED_RECOVERY_CHECKPOINT: getEnv('SQLITE_EXPECTED_RECOVERY_CHECKPOINT'),
       LOCAL_SANDBOX_ROOT_PARENT: resolveLocalSandboxRootParent(appDataDir),
       CODE_MODE_SOCKET_PARENT: resolveCodeModeSocketParent(),
     }
