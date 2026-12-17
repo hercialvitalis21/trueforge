@@ -1,5 +1,16 @@
 /// <reference types="@assistant-ui/core/react" />
 
+export {
+  ARTIFACT_ATTACHMENT_MIME_TYPE,
+  ARTIFACT_FILE_ATTACHMENT_TYPE_PREFIX,
+  ARTIFACT_FOLDER_ATTACHMENT_TYPE,
+  artifactAttachmentType,
+  artifactPartToAttachment,
+  createArtifactAttachment,
+  isArtifactAttachment,
+  parseArtifactAttachment,
+  parseArtifactAttachmentType,
+} from './artifactAttachment.js';
 export { ASSISTANT_MESSAGE_STATUS_REASON, ASSISTANT_MESSAGE_STATUS_TYPE } from './assistantMessageStatus.js';
 export { trueForgeAttachmentAdapter } from './attachmentAdapter.js';
 export type { PendingApproval, PendingToolResponse } from './collectPending.js';
@@ -16,8 +27,8 @@ export {
   repositoryItemsFromMessages,
 } from './convertTurnMessages.js';
 export type { ConvertTurnsResult } from './convertTurnMessages.js';
-export { draftSessionTitle, mergeAgentSpec } from './draft/agentSpec.js';
-export type { AgentSpecUpdate, DraftSession } from './draft/agentSpec.js';
+export { draftSessionTitle, fixedModelName, mergeAgentSpec, modelParams } from './draft/agentSpec.js';
+export type { AgentSpecUpdate, DraftSession, ModelUpdate } from './draft/agentSpec.js';
 export { createDraftSessionBridge } from './draft/draftSessionBridge.js';
 export type { DraftSessionBridge } from './draft/draftSessionBridge.js';
 export { createTrueForgeDraftThreadListAdapter } from './draft/trueforgeDraftThreadListAdapter.js';
@@ -31,6 +42,7 @@ export {
   useTrueForgeDownloadSandboxFile,
   useTrueForgeFlushAgentSpec,
   useTrueForgeHistoryPagination,
+  useTrueForgeLastUsedModel,
   useTrueForgeMcpAuth,
   useTrueForgeReload,
   useTrueForgeResetFromTurn,
@@ -46,9 +58,10 @@ export {
   CANCELLATION_REASON_CUSTOM_KEY,
   MESSAGE_CUSTOM_KEY,
   isMcpServerAuthInfoList,
-  parallelToolGroupsCustom,
+  toolCallGroupingCustom,
 } from './messageCustomMetadata.js';
 export type {
+  CodeModeParents,
   McpAuthMessageCustomMetadata,
   ParallelToolGroups,
   SandboxMessageCustomMetadata,
@@ -60,6 +73,7 @@ export type {
 export { findPausedAssistantMessage, messageHasPendingRequiredActions } from './requiredActionInputs.js';
 export { sessionListStartTimestamp } from './sessionListStartTimestamp.js';
 export { getSession } from './sessions.js';
+export { isThreadSwitchModelEvent } from './threadSwitchModel.js';
 export { messageHasPendingApprovals } from './toolApproval.js';
 export type { RespondToToolApprovalOptions } from './toolApproval.js';
 export { messageHasPendingResponses } from './toolResponse.js';
@@ -84,6 +98,7 @@ export {
   TURN_CANCELLATION_REASON,
   TURN_STATUS,
   isEventDelta,
+  isSystemToolInfoType,
   mergeEventDelta,
   readDraftTrueforgeEnabled,
 } from './server/index.js';
@@ -116,7 +131,17 @@ export type {
   AgentUIServer,
   AgentUIServerPort,
   ApprovalDecision,
+  Artifact,
+  ArtifactAccessGrant,
+  ArtifactAccessRole,
+  ArtifactAccessServer,
+  ArtifactAccessSubject,
+  ArtifactAccessSubjectType,
+  ArtifactFile,
+  ArtifactServer,
   AuthenticateConnectorRequest,
+  AutoModel,
+  AutoRoutingCategory,
   CatalogServer,
   CodeSnippet,
   CodeSnippetSampleCode,
@@ -138,6 +163,7 @@ export type {
   ConnectorSelectorEntry,
   ConnectorState,
   CreateConnectorRequest,
+  CreateDecisionModelRequest,
   CreateMemoryProviderRequest,
   CreateModelProviderRequest,
   CreateSandboxProviderRequest,
@@ -150,9 +176,17 @@ export type {
   CreateTurnRequest,
   CreateWebSearchProviderRequest,
   CreateWebSearchRequest,
+  DecisionModelBase,
+  DecisionModelCatalogEntry,
+  DecisionModelCatalogServer,
+  DecisionModelChoice,
+  DecisionModelChoiceProbability,
+  DecisionModelType,
   DefinedSkill,
+  FixedModel,
   GithubSkill,
   ImportGithubSkillRequest,
+  ListArtifactsParams,
   ListPermissionsRequest,
   ListPermissionsResponse,
   ListResult,
@@ -167,6 +201,7 @@ export type {
   MemoryProviderBase,
   MemoryProviderCatalogEntry,
   Model,
+  ModelAutoRouting,
   ModelCatalogServer,
   ModelEntry,
   ModelMessageEvent,
@@ -220,10 +255,12 @@ export type {
   SkillSelectorEntry,
   Subject,
   SubscribeToTurnRequest,
+  TenantAutoModelRouting,
   TenantConfiguration,
   TenantConfigurationSwitch,
   TerminalTurnState,
   ThreadCreatedEvent,
+  ThreadSwitchModelEvent,
   ToolApprovalPolicyAllowSession,
   ToolApprovalPolicyItem,
   ToolApprovalRequiredEvent,
@@ -247,6 +284,7 @@ export type {
   TurnUpdateStatePaused,
   TurnUpdateStateRunning,
   UpdateConnectorRequest,
+  UpdateDecisionModelRequest,
   UpdateMemoryProviderRequest,
   UpdateModelProviderRequest,
   UpdateSandboxProviderRequest,

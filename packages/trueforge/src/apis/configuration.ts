@@ -1,23 +1,50 @@
 import { OpenAPIHono, type RouteHandler } from '@hono/zod-openapi';
+import { MIN_AUTO_CANDIDATE_MODELS } from '@truefoundry/trueforge-core/core';
 import type { Context } from 'hono';
 import type { ResolveRequestContext } from '../auth/identity';
 import type { ConfigurationRecord, IConfigurationStore } from '../db/configurationStore';
+import type { IModelProviderStore } from '../db/modelProviderStore';
 import { getConfigurationRoute, patchConfigurationRoute } from '../routes/configurationRoutes';
+import { validateAutoCandidateModels } from '../runtime/autoModelRouting';
+import type { ResolveModelRouting } from '../runtime/modelRouting';
 import {
   DEFAULT_CONFIGURATION_MANIFEST,
+  type AutoModelRoutingConfiguration,
+  type AutoModelRoutingConfigurationPatch,
   type Configuration,
   type ConfigurationManifest,
   type ConfigurationManifestPatch,
   type UpdateConfigurationRequest,
 } from '../schemas/configuration';
 
+const MIN_CANDIDATE_MODELS_TO_ENABLE_MESSAGE = `Choose at least ${String(MIN_AUTO_CANDIDATE_MODELS)} candidate models before turning on auto model routing.`;
+
 export interface ConfigurationRouterDeps {
   resolveConfigurationStore: (c: Context) => IConfigurationStore;
+  /** The caller's models: an admin can only make Auto pick models they have access to. */
+  resolveModelProviderStore: (c: Context) => IModelProviderStore;
+  resolveModelRouting: ResolveModelRouting;
   resolveRequestContext: ResolveRequestContext;
 }
 
 function toConfiguration(record: ConfigurationRecord): Configuration {
   return { manifest: record.manifest, updated_at: record.updated_at };
+}
+
+function applyAutoModelRoutingPatch({
+  current,
+  patch,
+}: {
+  current: AutoModelRoutingConfiguration;
+  patch: AutoModelRoutingConfigurationPatch | undefined;
+}): AutoModelRoutingConfiguration {
+  if (patch === undefined) {
+    return current;
+  }
+  return {
+    enabled: patch.enabled ?? current.enabled,
+    candidate_models: [...new Set(patch.candidate_models ?? current.candidate_models)],
+  };
 }
 
 /** Listed per switch so a new switch cannot be silently dropped from a patch. */
@@ -31,6 +58,11 @@ function applyPatch({
   return {
     web_search: patch.web_search ?? current.web_search,
     memory: patch.memory ?? current.memory,
+    auto_model_routing: applyAutoModelRoutingPatch({
+      current: current.auto_model_routing,
+      patch: patch.auto_model_routing,
+    }),
+    models: patch.models === undefined ? current.models : { names: [...new Set(patch.models.names)] },
   };
 }
 
@@ -50,14 +82,53 @@ export function createConfigurationRouter(deps: ConfigurationRouterDeps) {
     const body: UpdateConfigurationRequest = c.req.valid('json');
     const requestContext = deps.resolveRequestContext(c);
     const store = deps.resolveConfigurationStore(c);
-    const current = await store.getOrCreateConfiguration({
-      tenant_id: requestContext.tenant_id,
-      default_manifest: DEFAULT_CONFIGURATION_MANIFEST,
-    });
-    const record = await store.upsertConfiguration({
-      tenant_id: requestContext.tenant_id,
-      manifest: applyPatch({ current: current.manifest, patch: body.manifest }),
-    });
+    // A tenant with nothing saved starts from the defaults without a row being written, so a rejected patch leaves none.
+    const current =
+      (await store.getConfiguration(requestContext.tenant_id))?.manifest ?? DEFAULT_CONFIGURATION_MANIFEST;
+    const manifest = applyPatch({ current, patch: body.manifest });
+
+    // Auto is never on without a valid list; turning it off or patching other switches skips this check.
+    const autoPatch = body.manifest.auto_model_routing;
+    if (autoPatch?.candidate_models !== undefined || autoPatch?.enabled === true) {
+      const routing = await deps.resolveModelRouting(requestContext.tenant_id);
+      if (routing.status === 'unavailable') {
+        const message =
+          routing.reason === 'no_decision_model'
+            ? 'Configure a decision model before changing auto model routing.'
+            : 'Model routing is not enabled for this tenant.';
+        return c.json({ error: { message } }, 400);
+      }
+      const { candidate_models } = manifest.auto_model_routing;
+      if (candidate_models.length < MIN_AUTO_CANDIDATE_MODELS) {
+        return c.json({ error: { message: MIN_CANDIDATE_MODELS_TO_ENABLE_MESSAGE } }, 400);
+      }
+      const rejection = await validateAutoCandidateModels({
+        names: candidate_models,
+        tenant_id: requestContext.tenant_id,
+        modelProviderStore: deps.resolveModelProviderStore(c),
+      });
+      if (rejection?.type === 'inaccessible') {
+        return c.json(
+          { error: { message: 'You do not have access to all candidate models in the provided list.' } },
+          400,
+        );
+      }
+      if (rejection !== undefined) {
+        return c.json({ error: { message: rejection.message } }, 400);
+      }
+    }
+
+    if (body.manifest.models !== undefined) {
+      const accessibleModels = await deps.resolveModelProviderStore(c).listModels({
+        tenant_id: requestContext.tenant_id,
+      });
+      const accessibleNames = new Set(accessibleModels.map(model => model.name));
+      if (manifest.models.names.some(name => !accessibleNames.has(name))) {
+        return c.json({ error: { message: 'You do not have access to all models in the provided list.' } }, 400);
+      }
+    }
+
+    const record = await store.upsertConfiguration({ tenant_id: requestContext.tenant_id, manifest });
     return c.json({ data: toConfiguration(record) }, 200);
   };
 

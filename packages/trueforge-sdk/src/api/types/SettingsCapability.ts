@@ -3,6 +3,8 @@
 import type * as TrueForge from "../index.js";
 
 export interface SettingsCapability {
+    autoModelRouting: TrueForge.SettingsCapabilitySection;
+    decisionModels: TrueForge.SettingsCapabilitySection;
     mcpServers: TrueForge.SettingsCapabilitySection;
     memoryProviders: TrueForge.SettingsCapabilitySection;
     modelProviders: TrueForge.SettingsCapabilitySection;

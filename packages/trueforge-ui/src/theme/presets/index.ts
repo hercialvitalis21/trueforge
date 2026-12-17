@@ -1,3 +1,4 @@
+import { DEFAULT_TYPEFACE_ID, getTypefaceOption } from '../typefaces.js';
 import type { SemanticTokens, ThemePreset } from '../types.js';
 
 export type PresetTokens = {
@@ -5,16 +6,33 @@ export type PresetTokens = {
   dark: SemanticTokens;
 };
 
+/** Brand default face — one owner for trueforge / chatgpt / gemini stacks. */
+const DEFAULT_FONT_FAMILY = getTypefaceOption(DEFAULT_TYPEFACE_ID).fontFamily;
+
+/**
+ * TrueForge dark surface greys. Mermaid dark diagrams reuse these so chart colours
+ * stay owned by the theme preset rather than a parallel hex list.
+ */
+export const TRUEFORGE_DARK = {
+  secondaryBg: '#27272A',
+  inputBorder: '#343439',
+  dropdownSelectedItemBg: '#3F3F46',
+  textPrimary: '#E4E4E7',
+  textSecondary: '#A1A1AA',
+  /** Arrow/edge stroke between selected chrome and muted text. */
+  mermaidLine: '#52525B',
+} as const;
+
 const trueforge: PresetTokens = {
   light: {
-    sidebarBg: '#FDFEFF', // indigo-50 10% opacity
+    sidebarBg: '#F8FAFC',
     sidebarText: '#3E5680',
     topbarBg: '#FFFFFF',
-    primaryBg: '#FFFFFF',
-    secondaryBg: '#FAFCFF',
+    primaryBg: '#F8FAFC',
+    secondaryBg: '#F8FAFC',
     border: '#E0ECFD',
-    fontFamily: '"Google Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
-    inputBoxBg: '#FAFCFF',
+    fontFamily: DEFAULT_FONT_FAMILY,
+    inputBoxBg: '#F8FAFC',
     inputBorder: '#CEE0F8',
     textPrimary: '#162236',
     textSecondary: '#3E5680',
@@ -49,32 +67,34 @@ const trueforge: PresetTokens = {
   },
   dark: {
     sidebarBg: '#18181B',
-    sidebarText: '#E4E4E7',
+    sidebarText: '#B8B8BE',
     topbarBg: '#18181B',
-    primaryBg: '#1F1F22',
-    secondaryBg: '#27272A',
-    border: '#343439',
-    fontFamily: '"Google Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
-    inputBoxBg: '#27272A',
-    inputBorder: '#343439',
-    textPrimary: '#E4E4E7',
-    textSecondary: '#A1A1AA',
+    // Outer chrome (rail + inset gutter); padded shell surfaces use cardBg.
+    primaryBg: '#101010',
+    secondaryBg: TRUEFORGE_DARK.secondaryBg,
+    // Shell dividers + chrome hairlines (matches secondary surface edge).
+    border: TRUEFORGE_DARK.secondaryBg,
+    fontFamily: DEFAULT_FONT_FAMILY,
+    inputBoxBg: '#1F1F22',
+    inputBorder: TRUEFORGE_DARK.inputBorder,
+    textPrimary: TRUEFORGE_DARK.textPrimary,
+    textSecondary: TRUEFORGE_DARK.textSecondary,
     cardBg: '#18181B',
-    dropdownSelectedItemBg: '#3F3F46',
-    dropdownSelectedItemText: '#E4E4E7',
+    dropdownSelectedItemBg: TRUEFORGE_DARK.dropdownSelectedItemBg,
+    dropdownSelectedItemText: TRUEFORGE_DARK.textPrimary,
     userMessageBg: '#6366F1',
     userMessageText: '#FFFFFF',
     assistantMessageBg: 'transparent',
-    assistantMessageText: '#E4E4E7',
+    assistantMessageText: TRUEFORGE_DARK.textPrimary,
     primaryButtonBg: '#6366F1',
     primaryButtonHover: '#4F46E5',
     primaryButtonText: '#FFFFFF',
-    secondaryButtonBg: '#27272A',
-    secondaryButtonHover: '#343439',
-    secondaryButtonText: '#E4E4E7',
+    secondaryButtonBg: TRUEFORGE_DARK.secondaryBg,
+    secondaryButtonHover: TRUEFORGE_DARK.inputBorder,
+    secondaryButtonText: TRUEFORGE_DARK.textPrimary,
     ghostButtonBg: 'transparent',
-    ghostButtonHover: '#343439',
-    ghostButtonText: '#E4E4E7',
+    ghostButtonHover: TRUEFORGE_DARK.inputBorder,
+    ghostButtonText: TRUEFORGE_DARK.textPrimary,
     successBg: '#4ADE80',
     successText: '#052E16',
     failureBg: '#F87171',
@@ -86,7 +106,7 @@ const trueforge: PresetTokens = {
     composerRadius: '1.5rem',
     overlay: 'rgb(0 0 0 / 0.7)',
     shadowColor: '#000000',
-    scrollbarThumb: '#A1A1AA',
+    scrollbarThumb: TRUEFORGE_DARK.textSecondary,
   },
 };
 
@@ -185,7 +205,7 @@ const chatgpt: PresetTokens = {
     primaryBg: '#ffffff',
     secondaryBg: '#f9f9f9',
     border: '#e5e5e5',
-    fontFamily: '"GeistSans", "GeistSans Fallback", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
+    fontFamily: DEFAULT_FONT_FAMILY,
     inputBoxBg: '#ffffff',
     inputBorder: '#e5e5e5',
     textPrimary: '#0d0d0d',
@@ -226,7 +246,7 @@ const chatgpt: PresetTokens = {
     primaryBg: '#000000',
     secondaryBg: '#303030',
     border: '#ffffff26',
-    fontFamily: '"GeistSans", "GeistSans Fallback", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
+    fontFamily: DEFAULT_FONT_FAMILY,
     inputBoxBg: '#212121',
     inputBorder: '#ffffff26',
     textPrimary: '#ececec',
@@ -271,7 +291,7 @@ const gemini: PresetTokens = {
     primaryBg: '#fdfcfc',
     secondaryBg: '#f8fafd',
     border: '#dadce0',
-    fontFamily: '"GeistSans", "GeistSans Fallback", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
+    fontFamily: DEFAULT_FONT_FAMILY,
     inputBoxBg: '#ffffff',
     inputBorder: '#dadce0',
     textPrimary: '#1f1f1f',
@@ -312,7 +332,7 @@ const gemini: PresetTokens = {
     primaryBg: '#0c0c0c',
     secondaryBg: '#1b1b1b',
     border: '#3c4043',
-    fontFamily: '"GeistSans", "GeistSans Fallback", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
+    fontFamily: DEFAULT_FONT_FAMILY,
     inputBoxBg: '#1e1f20',
     inputBorder: '#3c4043',
     textPrimary: '#e3e3e3',

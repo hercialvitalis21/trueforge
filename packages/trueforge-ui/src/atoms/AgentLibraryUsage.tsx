@@ -1,15 +1,18 @@
 'use client';
 
-import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useId, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 
+import { roundedPolylinePath } from './lib/roundedPolylinePath.js';
 import {
-  AGENT_LIBRARY_METERS_WINDOW_DAYS,
   AGENT_LIBRARY_SPARKLINE_DAYS,
   type AgentLibraryDailyPoint,
   type AgentLibraryUsageStats,
 } from './lib/useAgentLibraryUsageStats.js';
 import { Skeleton } from './primitives/Skeleton.js';
 import { Tooltip } from './primitives/Tooltip.js';
+
+/** Softens sparkline peaks without drifting far from the sampled day values. */
+const SPARKLINE_CORNER_RADIUS = 1.75;
 
 /** Listing spend (e.g. $151.85). */
 function formatLibraryCostUsd(costInUsd: number): string {
@@ -30,10 +33,43 @@ function formatSparklineDay(iso: string): string {
 }
 
 export const agentLibraryUsageLabels = {
-  sessions: `Sessions, ${String(AGENT_LIBRARY_METERS_WINDOW_DAYS)}d`,
-  spend: `Spend, ${String(AGENT_LIBRARY_METERS_WINDOW_DAYS)}d`,
-  daily: `Daily, ${String(AGENT_LIBRARY_SPARKLINE_DAYS)}d`,
+  spend: 'Total Spend',
+  sessionsSparkline: `Sessions, ${String(AGENT_LIBRARY_SPARKLINE_DAYS)}d`,
 } as const;
+
+/** Stands in for a value the server withheld or could not produce. */
+const UNAVAILABLE_VALUE = '—';
+
+function formatSpendOrUnavailable(value: number | null | undefined): string {
+  return value == null ? UNAVAILABLE_VALUE : formatLibraryCostUsd(value);
+}
+
+function SpendTooltipBody({ usage }: { usage: AgentLibraryUsageStats }) {
+  const hasTotal = usage.totalCostUsd != null;
+  return (
+    <span className="flex max-w-xs flex-col gap-1.5 text-left">
+      <span className="flex flex-col gap-0.5">
+        <span>
+          Your spend <span className="font-medium">{formatSpendOrUnavailable(usage.createdByMeCostUsd)}</span>
+        </span>
+        <span>
+          Total spend <span className="font-medium">{formatSpendOrUnavailable(usage.totalCostUsd)}</span>
+        </span>
+        {usage.costPerSessionUsd != null ? (
+          <span>
+            Cost per session <span className="font-medium">{formatLibraryCostUsd(usage.costPerSessionUsd)}</span>
+          </span>
+        ) : null}
+      </span>
+      {/* Breakdown already labels your vs total spend; only explain when total is withheld. */}
+      {!hasTotal ? (
+        <span className="text-text-secondary text-xs whitespace-normal">
+          The agent-wide total is only visible to people who manage this agent.
+        </span>
+      ) : null}
+    </span>
+  );
+}
 
 function nearestSparklineIndex({
   clientX,
@@ -60,6 +96,7 @@ function AgentLibrarySparkline({
   points: readonly AgentLibraryDailyPoint[] | null | undefined;
   agentName: string;
 }) {
+  const gradientId = useId();
   const [hover, setHover] = useState<{
     index: number;
     clientX: number;
@@ -77,7 +114,7 @@ function AgentLibrarySparkline({
     return (
       <span
         className="bg-border/80 mt-3 block h-px w-20"
-        aria-label={`No activity in the last 14 days for ${agentName}`}
+        aria-label={`No sessions in the last ${String(AGENT_LIBRARY_SPARKLINE_DAYS)} days for ${agentName}`}
       />
     );
   }
@@ -85,7 +122,7 @@ function AgentLibrarySparkline({
   const width = 80;
   const height = 28;
   const padY = 2;
-  // Spend is never negative; anchoring at 0 keeps a cheap day from looking like a crash.
+  // Session counts are never negative; anchoring at 0 keeps a quiet day from looking like a crash.
   const max = Math.max(0, ...points.map(point => point.value));
   const span = max || 1;
   const stepX = points.length === 1 ? 0 : width / (points.length - 1);
@@ -94,7 +131,13 @@ function AgentLibrarySparkline({
     const y = height - padY - (Math.max(0, point.value) / span) * (height - padY * 2);
     return { x, y };
   });
-  const polyline = coords.map(({ x, y }) => `${String(x)},${String(y)}`).join(' ');
+  const linePath = roundedPolylinePath({ points: coords, radius: SPARKLINE_CORNER_RADIUS });
+  const first = coords[0];
+  const last = coords[coords.length - 1];
+  const areaPath =
+    first == null || last == null
+      ? ''
+      : `${linePath} L ${String(last.x)} ${String(height)} L ${String(first.x)} ${String(height)} Z`;
   const hoverPoint = hover != null ? points[hover.index] : null;
   const hoverCoord = hover != null ? coords[hover.index] : null;
 
@@ -117,7 +160,9 @@ function AgentLibrarySparkline({
         hoverPoint == null ? null : (
           <span className="flex flex-col gap-0.5 text-left">
             <span className="text-text-secondary">{formatSparklineDay(hoverPoint.timestamp)}</span>
-            <span className="font-medium">{formatLibraryCostUsd(hoverPoint.value)}</span>
+            <span className="font-medium">
+              {hoverPoint.value === 1 ? '1 session' : `${String(hoverPoint.value)} sessions`}
+            </span>
           </span>
         )
       }
@@ -126,19 +171,26 @@ function AgentLibrarySparkline({
         width={width}
         height={height}
         viewBox={`0 0 ${String(width)} ${String(height)}`}
-        className="cursor-crosshair overflow-visible text-success-bg"
-        aria-label={`Daily spend over 14 days for ${agentName}`}
+        className="cursor-crosshair overflow-visible text-indigo-500"
+        aria-label={`Daily sessions over ${String(AGENT_LIBRARY_SPARKLINE_DAYS)} days for ${agentName}`}
         role="img"
         onMouseMove={onMouseMove}
         onMouseLeave={() => setHover(null)}
       >
-        <polyline
+        <defs>
+          <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="currentColor" stopOpacity={0.35} />
+            <stop offset="100%" stopColor="currentColor" stopOpacity={0} />
+          </linearGradient>
+        </defs>
+        {areaPath !== '' ? <path d={areaPath} fill={`url(#${gradientId})`} stroke="none" /> : null}
+        <path
           fill="none"
           stroke="currentColor"
           strokeWidth="1.5"
           strokeLinejoin="round"
           strokeLinecap="round"
-          points={polyline}
+          d={linePath}
         />
         {hoverCoord != null ? (
           <>
@@ -172,30 +224,6 @@ export function AgentLibrarySparklineCell({
   return <AgentLibrarySparkline points={points} agentName={agentName} />;
 }
 
-export function AgentSessionsCell({
-  usage,
-  loading,
-  agentName,
-}: {
-  usage: AgentLibraryUsageStats | undefined;
-  loading: boolean;
-  agentName: string;
-}) {
-  if (loading) return <Skeleton className="h-4 w-8 rounded" />;
-  if (usage?.totalSessions == null) {
-    return (
-      <span className="text-text-secondary text-sm" aria-label={`Session count unavailable for ${agentName}`}>
-        —
-      </span>
-    );
-  }
-  return (
-    <span className="text-text-primary text-sm font-medium" aria-label={`${String(usage.totalSessions)} sessions`}>
-      {usage.totalSessions}
-    </span>
-  );
-}
-
 export function AgentSpendCell({
   usage,
   loading,
@@ -205,28 +233,31 @@ export function AgentSpendCell({
   loading: boolean;
   agentName: string;
 }) {
-  if (loading) {
-    return (
-      <div className="flex flex-col gap-1">
-        <Skeleton className="h-4 w-14 rounded" />
-        <Skeleton className="h-3 w-20 rounded" />
-      </div>
-    );
-  }
-  if (usage?.totalCostUsd == null) {
+  if (loading) return <Skeleton className="h-4 w-14 rounded" />;
+  const hasAnySpend =
+    usage?.createdByMeCostUsd != null || usage?.totalCostUsd != null || usage?.costPerSessionUsd != null;
+  if (usage == null || !hasAnySpend) {
     return (
       <span className="text-text-secondary text-sm" aria-label={`Spend unavailable for ${agentName}`}>
-        —
+        {UNAVAILABLE_VALUE}
       </span>
     );
   }
+  const hasTotal = usage.totalCostUsd != null;
+  const totalLabel = formatSpendOrUnavailable(usage.totalCostUsd);
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <span className="text-text-primary text-sm font-medium">{formatLibraryCostUsd(usage.totalCostUsd)}</span>
-      {usage.costPerSessionUsd != null ? (
-        <span className="text-text-secondary text-xs">{formatLibraryCostUsd(usage.costPerSessionUsd)} / session</span>
-      ) : null}
-    </div>
+    <Tooltip
+      content={<SpendTooltipBody usage={usage} />}
+      side="bottom"
+      className="max-w-xs whitespace-normal text-left"
+    >
+      <span
+        className={hasTotal ? 'text-text-primary text-sm' : 'text-text-secondary text-sm'}
+        aria-label={hasTotal ? `Total spend ${totalLabel}` : `Total spend unavailable for ${agentName}`}
+      >
+        {totalLabel}
+      </span>
+    </Tooltip>
   );
 }
 
@@ -251,13 +282,10 @@ export function AgentLibraryUsageCells({ usage, loading, agentName, showMetrics 
   if (!showMetrics) return null;
   return (
     <div className="grid grid-cols-2 gap-3 text-sm">
-      <UsageField label={agentLibraryUsageLabels.sessions}>
-        <AgentSessionsCell usage={usage} loading={loading} agentName={agentName} />
-      </UsageField>
       <UsageField label={agentLibraryUsageLabels.spend}>
         <AgentSpendCell usage={usage} loading={loading} agentName={agentName} />
       </UsageField>
-      <UsageField label={agentLibraryUsageLabels.daily}>
+      <UsageField label={agentLibraryUsageLabels.sessionsSparkline}>
         <AgentLibrarySparklineCell points={usage?.dailyPoints} loading={loading} agentName={agentName} />
       </UsageField>
     </div>

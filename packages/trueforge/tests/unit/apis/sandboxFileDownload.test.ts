@@ -12,6 +12,7 @@ import { migrateSqliteToLatest } from '../../../src/db/migrateSqlite';
 import { SqliteAccessControlStore } from '../../../src/db/sqlite/access-control-store/SqliteAccessControlStore';
 import { SqliteAgentStore } from '../../../src/db/sqlite/agent-store/SqliteAgentStore';
 import { createSqliteDb } from '../../../src/db/sqlite/client';
+import { SqliteConfigurationStore } from '../../../src/db/sqlite/configuration-store/SqliteConfigurationStore';
 import { SqliteMcpServerStore } from '../../../src/db/sqlite/mcp-server-store/SqliteMcpServerStore';
 import { SqliteModelProviderStore } from '../../../src/db/sqlite/model-provider-store/SqliteModelProviderStore';
 import { SqliteSandboxEnvironmentStore } from '../../../src/db/sqlite/sandbox-environment-store/SqliteSandboxEnvironmentStore';
@@ -22,11 +23,12 @@ import { SqliteOAuthTokenStore } from '../../../src/db/sqlite/token-store/Sqlite
 import { SqliteWebSearchProviderStore } from '../../../src/db/sqlite/web-search-provider-store/SqliteWebSearchProviderStore';
 import { ActiveTurnRegistry } from '../../../src/runtime/activeTurns';
 import { EventSubscriptionRegistry } from '../../../src/runtime/event-subscription';
+import { noModelRouting } from '../modelRoutingHelpers';
 
 /** Parsed rather than built literally, so config defaults match what the create route stores. */
 function agentSpec(): AgentSpec {
   return AgentSpecSchema.parse({
-    model: { name: 'openai/gpt-4o' },
+    model: { type: 'fixed', name: 'openai/gpt-4o' },
     config: { sandbox: { enabled: true } },
   });
 }
@@ -42,6 +44,7 @@ async function buildApp() {
   app.route(
     '/',
     createTurnsRouter({
+      resolveModelRouting: noModelRouting,
       activeTurns: new ActiveTurnRegistry({ logger: createLogger({ silent: true }) }),
       authorizer: new TrueForgeAuthorizer(),
       eventSubscriptions: new EventSubscriptionRegistry(undefined),
@@ -62,6 +65,7 @@ async function buildApp() {
           skillStore: new SqliteSkillStore(db),
           sandboxProviderStore: new SqliteSandboxProviderStore(db),
           webSearchProviderStore: new SqliteWebSearchProviderStore(db),
+          configurationStore: new SqliteConfigurationStore(db),
           memory: undefined,
         }),
       sandboxEnvironmentStore: new SqliteSandboxEnvironmentStore(db),
@@ -153,6 +157,31 @@ describe('GET /{session_id}/turns/{turn_id}/download-sandbox-file', () => {
     const response = await app.request(downloadUrl({ sessionId: session.session_id, path: '/workspace/report.pdf' }));
 
     expect(response.status).toBe(404);
+  });
+
+  it('returns 403 when the agent disables sandbox file downloads', async () => {
+    const { app, sessions } = await buildApp();
+    const session = await sessions.create({
+      tenant_id: 'default',
+      session_id: 'downloads-off',
+      created_by_subject: {
+        subject_id: STANDALONE_REQUEST_CONTEXT.subject.id,
+        subject_type: STANDALONE_REQUEST_CONTEXT.subject.type,
+        subject_display_name: STANDALONE_REQUEST_CONTEXT.subject.display_name,
+      },
+      agent: {
+        type: 'inline',
+        spec: AgentSpecSchema.parse({
+          model: { type: 'fixed', name: 'openai/gpt-4o' },
+          config: { sandbox: { enabled: true, file_downloads: false } },
+        }),
+      },
+      external_id: null,
+    });
+
+    const response = await app.request(downloadUrl({ sessionId: session.session_id, path: '/workspace/report.pdf' }));
+
+    expect(response.status).toBe(403);
   });
 });
 

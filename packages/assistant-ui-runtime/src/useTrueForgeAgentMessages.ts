@@ -23,17 +23,15 @@ import {
   buildSnapshotThroughTurn,
   computeGroupRootBaseline,
   extractTurnUserMessageContent,
+  loadedRetriedTurnParent,
   prependOlderSessionHistory,
   projectSessionMessages,
   resolveGatewayBranchPreviousTurnIdForTurn,
+  rewindLoadedSnapshotThroughTurn,
   rootModelMessageIdsSinceBaseline,
   userMessageContentToText,
 } from './convertTurnMessages.js';
-import {
-  collectPendingApprovalIdsMatchingPolicy,
-  ingestTurnEvent,
-  resolveToolApprovalPolicyTarget,
-} from './foldPeerThreads.js';
+import { deriveLastUsedModel, ingestTurnEvent, resolveToolApprovalPolicyTarget } from './foldPeerThreads.js';
 import { loadSessionSnapshot } from './loadSessionSnapshot.js';
 import { withOptimisticMcpAuthContinue } from './mcpAuth.js';
 import { isMcpServerAuthInfoList, MESSAGE_CUSTOM_KEY } from './messageCustomMetadata.js';
@@ -41,6 +39,7 @@ import type { AssistantContentPart } from './modelMessageContent.js';
 import { findPausedAssistantMessage } from './requiredActionInputs.js';
 import {
   createEmptySessionSnapshot,
+  previousTurnIdRecordFields,
   replaceSessionSnapshot,
   STREAM_SEGMENT_STATUS,
   streamSegmentStatus,
@@ -152,6 +151,17 @@ function cancelScheduledAnimationFrame(frame: number | null): void {
   }
 }
 
+/** Copy a resolved parent onto a committed turn. Leave an existing parent in place. */
+function committedParentFields(
+  turn: { id: string; previousTurnId?: string | null },
+  running: Turn | undefined,
+): { previousTurnId: string | null } | undefined {
+  if (turn.previousTurnId !== undefined || running?.id !== turn.id) {
+    return undefined;
+  }
+  return previousTurnIdRecordFields(running.previousTurnId);
+}
+
 function commitActiveStream(snapshot: SessionSnapshot): SessionSnapshot {
   const active = snapshot.activeStream;
   const terminalState = active?.update.turnState;
@@ -180,6 +190,7 @@ function commitActiveStream(snapshot: SessionSnapshot): SessionSnapshot {
               state: terminalState,
               rootModelMessageIds,
               ...(activeSandboxId != null ? { sandboxId: activeSandboxId } : {}),
+              ...(committedParentFields(turn, snapshot.runningTurn) ?? {}),
             }
           : turn,
       ),
@@ -199,6 +210,9 @@ function commitActiveStream(snapshot: SessionSnapshot): SessionSnapshot {
     ...(snapshot.pendingUser ? { userText: userMessageContentToText(snapshot.pendingUser.content) } : {}),
     rootModelMessageIds,
     ...(activeSandboxId != null ? { sandboxId: activeSandboxId } : {}),
+    ...(snapshot.runningTurn?.id === active.turnId
+      ? (previousTurnIdRecordFields(snapshot.runningTurn.previousTurnId) ?? {})
+      : {}),
   };
 
   return replaceSessionSnapshot(snapshot, {
@@ -326,6 +340,7 @@ function abandonInFlightClientTurn(
                 state: cancelledState,
                 rootModelMessageIds,
                 ...(activeSandboxId != null ? { sandboxId: activeSandboxId } : {}),
+                ...(committedParentFields(turn, snapshot.runningTurn) ?? {}),
               }
             : turn,
         ),
@@ -343,6 +358,9 @@ function abandonInFlightClientTurn(
       ...(snapshot.pendingUser ? { userText: userMessageContentToText(snapshot.pendingUser.content) } : {}),
       rootModelMessageIds,
       ...(activeSandboxId != null ? { sandboxId: activeSandboxId } : {}),
+      ...(snapshot.runningTurn?.id === active.turnId
+        ? (previousTurnIdRecordFields(snapshot.runningTurn.previousTurnId) ?? {})
+        : {}),
     };
 
     return replaceSessionSnapshot(snapshot, {
@@ -425,6 +443,7 @@ function finalizeLocallyCancelledTurn(snapshot: SessionSnapshot): SessionSnapsho
     input: openTurn.input ?? [],
     ...(userText.length > 0 ? { userText } : {}),
     rootModelMessageIds: [],
+    ...(previousTurnIdRecordFields(openTurn.previousTurnId) ?? {}),
   };
 
   return replaceSessionSnapshot(abandoned, {
@@ -532,6 +551,11 @@ export function useTrueForgeAgentMessages({
   const runningTurnRef = useRef<Turn | undefined>(undefined);
   const actionSubmissionsRef = useRef(new Set<string>());
   const loadGenerationRef = useRef(0);
+  // When the user returns to a session, we keep its transcript visible while it reloads, so the screen does not flash.
+  // When the host swaps servers (e.g. an account switch), we clear it instead, because those messages belong to the
+  // previous account and would stay visible even if the new server denies access.
+  const loadedForRef = useRef<{ sessionId: string; server: AgentChatServer } | null>(null);
+  const hasLoadedRef = useRef(false);
   const streamGenerationRef = useRef(0);
   // Bumped once a send has applied its message. An earlier failure must not
   // discard the in-flight load or cancel the painted tip.
@@ -578,6 +602,8 @@ export function useTrueForgeAgentMessages({
 
   const messages = useMemo(() => projectSessionMessages(snapshot, projectOptions), [snapshot, projectOptions]);
   const pendingApprovals = useMemo(() => collectPendingApprovals(messages, snapshot.fold), [messages, snapshot.fold]);
+  // The fold mutates in place; `snapshot` changes identity on every ingest, which is what re-derives this.
+  const lastUsedModel = useMemo(() => deriveLastUsedModel(snapshot.fold), [snapshot]);
 
   const runStream = useCallback(
     (
@@ -704,7 +730,10 @@ export function useTrueForgeAgentMessages({
             lastSequenceNumber = update.sequenceNumber;
             consecutiveFailures = 0;
           }
-          pendingStreamUpdate = update;
+          pendingStreamUpdate =
+            update.turnState == null && pendingStreamUpdate?.turnState != null
+              ? { ...update, turnState: pendingStreamUpdate.turnState }
+              : update;
           streamUpdateRaf ??= requestAnimationFrame(flushPendingStreamUpdate);
         };
 
@@ -875,9 +904,18 @@ export function useTrueForgeAgentMessages({
     markResumeUnavailable(false);
     abortControllerRef.current?.abort();
     loadOlderInflightRef.current = null;
-    createdAtByMessageIdRef.current = new Map();
-    setSnapshot(createEmptySessionSnapshot());
-    setIsLoading(true);
+    // If the session or the server differs from what was last loaded,
+    // the on-screen transcript belongs to something else
+    if (loadedForRef.current?.sessionId !== sessionId || loadedForRef.current.server !== server) {
+      loadedForRef.current = { sessionId, server };
+      hasLoadedRef.current = false;
+    }
+    // First open has nothing to show. A later visit keeps the transcript up while events refresh.
+    if (!hasLoadedRef.current) {
+      createdAtByMessageIdRef.current = new Map();
+      setSnapshot(createEmptySessionSnapshot());
+      setIsLoading(true);
+    }
     setIsLoadingOlderHistory(false);
 
     try {
@@ -887,6 +925,7 @@ export function useTrueForgeAgentMessages({
           return;
         }
         // The events window is paintable before getTurn confirms the tip.
+        hasLoadedRef.current = true;
         setSnapshot(snap);
         setIsLoading(false);
       });
@@ -897,6 +936,7 @@ export function useTrueForgeAgentMessages({
       }
 
       createdAtByMessageIdRef.current = new Map();
+      hasLoadedRef.current = true;
       setSnapshot(loadedSnapshot);
       runningTurnRef.current = loadedSnapshot.runningTurn;
 
@@ -1022,7 +1062,7 @@ export function useTrueForgeAgentMessages({
         // SSE event arrives.
         const turnIdRef: { current: string } = { current: turnId };
 
-        const handleGatewayTurnId = (gatewayTurnId: string) => {
+        const handleGatewayTurnId = (gatewayTurnId: string, eventPreviousTurnId?: string | null) => {
           const oldId = turnIdRef.current;
           gatewayTurnAccepted.current = true;
           turnIdRef.current = gatewayTurnId;
@@ -1031,7 +1071,10 @@ export function useTrueForgeAgentMessages({
             const runningTurn: Turn = {
               id: gatewayTurnId,
               sessionId: conversationSessionId,
-              previousTurnId: options.previousTurnId ?? (isFirstTurnInSession ? 'none' : 'auto'),
+              previousTurnId:
+                eventPreviousTurnId !== undefined
+                  ? eventPreviousTurnId
+                  : (options.previousTurnId ?? (isFirstTurnInSession ? 'none' : 'auto')),
               input: [{ type: EVENT_TYPE.USER_MESSAGE, content: options.userMessage }],
               state: { status: TURN_STATUS.RUNNING },
               createdAt: pendingUser?.createdAt.toISOString() ?? new Date().toISOString(),
@@ -1329,9 +1372,8 @@ export function useTrueForgeAgentMessages({
         throw new Error('Cannot send a required-action event without an active turn.');
       }
 
-      // Capture pre-submit overlay values so a failed policy send restores
-      // siblings that already had a decision (e.g. deny + reason) instead of
-      // leaving the optimistic `{ approved: true }` write from this submit.
+      // A policy event names no tool call, so a failed policy send puts the
+      // overlay back to these pre-submit values.
       const priorApprovals = new Map(snapshotRef.current.requiredActions.approvals);
       actionSubmissionsRef.current.add(submissionId);
       snapshotRef.current = optimisticSnapshot;
@@ -1417,9 +1459,6 @@ export function useTrueForgeAgentMessages({
             policies: [{ ...target, policy: response.policy }],
           };
           events.push(policyEvent);
-          for (const toolCallId of collectPendingApprovalIdsMatchingPolicy(previous.fold, target)) {
-            approvals.set(toolCallId, { approved: true });
-          }
         }
       }
       if (events.length === 0) {
@@ -1543,19 +1582,31 @@ export function useTrueForgeAgentMessages({
           activeSessionId,
           resolveConversationSessionIdRef.current,
         );
-        previousTurnId = await resolveGatewayBranchPreviousTurnIdForTurn(server, conversationSessionId, turnId);
-        // Rewind to the exact parent used for the new branch. Using the
-        // previous item from listTurns could select an abandoned branch.
-        rewound = await buildSnapshotThroughTurn(
-          server,
-          conversationSessionId,
-          previousTurnId === 'none' ? null : previousTurnId,
-        );
+        committed = commitActiveStream(snapshotRef.current);
+        const localRewind = rewindLoadedSnapshotThroughTurn(committed, turnId);
+        if (localRewind != null) {
+          previousTurnId = localRewind.previousTurnId;
+          rewound = localRewind.snapshot;
+        } else {
+          // Parent is not in memory. A loaded retried turn already carries its
+          // parent id, so getTurn only runs when that record is missing. The server
+          // walk follows parent links, so list order cannot be used in its place.
+          const loadedParent = loadedRetriedTurnParent(committed, turnId);
+          previousTurnId =
+            loadedParent === undefined
+              ? await resolveGatewayBranchPreviousTurnIdForTurn(server, conversationSessionId, turnId)
+              : (loadedParent ?? 'none');
+          rewound = await buildSnapshotThroughTurn(
+            server,
+            conversationSessionId,
+            previousTurnId === 'none' ? null : previousTurnId,
+          );
+          committed = commitActiveStream(snapshotRef.current);
+        }
         // The server supersedes the open turn when the branch is created; only
         // detach the client stream so its late updates cannot overwrite the rewind.
         ++streamGenerationRef.current;
         abortControllerRef.current?.abort();
-        committed = commitActiveStream(snapshotRef.current);
         createdAtByMessageIdRef.current = new Map();
         // Keep the ref aligned before awaiting sendTurn so any intermediate
         // reads (and the atomic pendingUser apply) see the rewound history.
@@ -1723,6 +1774,7 @@ export function useTrueForgeAgentMessages({
     hasOlderHistory,
     loadOlderHistory,
     resolveSandboxIdForTurn,
+    lastUsedModel,
     retryLoad,
     sendTurn,
     cancel,

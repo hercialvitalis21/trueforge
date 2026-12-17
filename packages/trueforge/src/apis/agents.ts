@@ -30,6 +30,7 @@ import {
   listAgentsRoute,
   putAgentRoute,
 } from '../routes/agentRoutes';
+import type { ResolveModelRouting } from '../runtime/modelRouting';
 import { validateAgentSpec } from '../runtime/sessionResources';
 import { type Agent, type CreateAgentRequest } from '../schemas/agent';
 import { agentIfAccessible, listAccessibleAgents } from './agentAccess';
@@ -46,6 +47,7 @@ export interface AgentsRouterDeps<TTransaction> {
   webSearchProviderStore: IWebSearchProviderStore<TTransaction>;
   memoryProviderStore: IMemoryProviderStore<TTransaction>;
   configurationStore: IConfigurationStore;
+  resolveModelRouting: ResolveModelRouting;
   withTransaction: WithTransaction<TTransaction>;
   resolveRequestContext: ResolveRequestContext;
   authorizer: Authorizer;
@@ -88,6 +90,14 @@ export function createAgentsRouter<TTransaction>(deps: AgentsRouterDeps<TTransac
   const createHandler: RouteHandler<typeof createAgentRoute> = async c => {
     const body: CreateAgentRequest = c.req.valid('json');
     const requestContext = deps.resolveRequestContext(c);
+    const { permissions: tenantPermissions } = await deps.authorizer.getPermissions({
+      resourceType: 'tenant',
+      requestContext,
+      resourceIds: [],
+    });
+    if (!tenantPermissions['agent']?.includes('CREATE')) {
+      throw new HTTPException(403, { message: 'You do not have permission to create agents.' });
+    }
     await validateAgentSpec({
       spec: body.manifest,
       modelProviderStore: deps.resolveModelProviderStore(c),
@@ -101,6 +111,8 @@ export function createAgentsRouter<TTransaction>(deps: AgentsRouterDeps<TTransac
       tenant_id: requestContext.tenant_id,
       created_by_subject_id: requestContext.subject.id,
       previousSpec: undefined,
+      agentId: undefined,
+      resolveModelRouting: deps.resolveModelRouting,
     });
     try {
       const record = await deps.resolveAgentStore(c).createAgent({
@@ -211,6 +223,8 @@ export function createAgentsRouter<TTransaction>(deps: AgentsRouterDeps<TTransac
       tenant_id: requestContext.tenant_id,
       created_by_subject_id: requestContext.subject.id,
       previousSpec: undefined,
+      agentId: undefined,
+      resolveModelRouting: deps.resolveModelRouting,
     });
     const record = await deps.resolveAgentStore(c).updateAgent({
       tenant_id: requestContext.tenant_id,

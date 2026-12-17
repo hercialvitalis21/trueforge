@@ -16,6 +16,7 @@ function makeProvider(
   return {
     type: 'local',
     envSupported: false,
+    defaultExecTimeoutSeconds: 60,
     createSecret: unsupportedOrgSecret,
     updateSecret: unsupportedOrgSecret,
     deleteSecret: unsupportedOrgSecret,
@@ -25,6 +26,8 @@ function makeProvider(
     getFileUploadsDir: sandboxId => `${sandboxId}/uploads`,
     getSkillsDir: sandboxId => `${sandboxId}/skills`,
     getSkillDownloaderPath: sandboxId => `${sandboxId}/skill_downloader.py`,
+    getArtifactTransferPath: sandboxId => `${sandboxId}/artifact_transfer_v1.py`,
+    getArtifactsDir: sandboxId => `${sandboxId}/artifacts`,
     downloadFile: jest.fn(),
     uploadFile: jest.fn().mockResolvedValue(undefined),
     createCodeModeTransport: jest.fn(),
@@ -36,7 +39,8 @@ function makeSandbox(provider: SandboxProvider, existingSandboxId?: string): San
   return new Sandbox({
     provider,
     existingSandboxId,
-    blockDestructiveToolsInCodeMode: true,
+    codeModeApprovalsEnabled: false,
+    codeModeApprovalTimeoutMs: 120_000,
     mcpRequestTimeoutMs: 60_000,
     mcpConnectTimeoutMs: 5_000,
     logger: makeSilentLogger(),
@@ -55,10 +59,13 @@ describe('Sandbox fancy ids', () => {
       },
     });
     const sandbox = makeSandbox(provider);
-    const result = await sandbox.callTool({
-      name: SANDBOX_EXEC_TOOL_NAME,
-      arguments: { intent: 'pwd', command: 'pwd' },
-    });
+    const result = await sandbox.callTool(
+      {
+        name: SANDBOX_EXEC_TOOL_NAME,
+        arguments: { intent: 'pwd', command: 'pwd' },
+      },
+      { toolCallId: 'call_test_exec', threadId: 'thread_test' },
+    );
     if (!isCallToolResponseResult(result)) {
       throw new Error('expected tool result');
     }
@@ -80,10 +87,13 @@ describe('Sandbox fancy ids', () => {
       },
     });
     const sandbox = makeSandbox(provider, 'v1:local:/tmp/gone');
-    const result = await sandbox.callTool({
-      name: SANDBOX_EXEC_TOOL_NAME,
-      arguments: { intent: 'pwd', command: 'pwd' },
-    });
+    const result = await sandbox.callTool(
+      {
+        name: SANDBOX_EXEC_TOOL_NAME,
+        arguments: { intent: 'pwd', command: 'pwd' },
+      },
+      { toolCallId: 'call_test_exec', threadId: 'thread_test' },
+    );
     if (!isCallToolResponseResult(result)) {
       throw new Error('expected tool result');
     }
@@ -103,10 +113,13 @@ describe('Sandbox fancy ids', () => {
       },
     });
     const sandbox = makeSandbox(provider, 'tenant.legacy-id');
-    await sandbox.callTool({
-      name: SANDBOX_EXEC_TOOL_NAME,
-      arguments: { intent: 'pwd', command: 'pwd' },
-    });
+    await sandbox.callTool(
+      {
+        name: SANDBOX_EXEC_TOOL_NAME,
+        arguments: { intent: 'pwd', command: 'pwd' },
+      },
+      { toolCallId: 'call_test_exec', threadId: 'thread_test' },
+    );
     expect(provider.createSandbox).not.toHaveBeenCalled();
     expect(execCalls.every(call => call.sandboxId === 'tenant.legacy-id')).toBe(true);
   });

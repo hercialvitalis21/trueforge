@@ -18,15 +18,19 @@ import type { TurnMetricsCheckpoint } from '@truefoundry/trueforge-core/agent-se
 import type {
   AgentInfo,
   AgentParent,
+  ArtifactFilesMetadata,
   ContextMessage,
   JsonValue,
   MCPServerInitInfo,
+  ModelSnapshot,
   SandboxInfo,
   SubAgentCompletion,
 } from '@truefoundry/trueforge-core/core';
 import type { CurrentContextUsage } from '@truefoundry/trueforge-core/core/runtime/contextUsage';
 import type { ColumnType, Generated, JSONColumnType } from 'kysely';
+import type { ChannelManifest, ChannelStatus, ChannelType } from '../../schemas/channel';
 import type { ConfigurationManifest } from '../../schemas/configuration';
+import type { DecisionModelManifest } from '../../schemas/decisionModel';
 import type { McpServerManifest } from '../../schemas/mcpServer';
 import type { MemoryProviderManifest } from '../../schemas/memoryProvider';
 import type { ModelProviderManifest } from '../../schemas/modelProvider';
@@ -38,9 +42,9 @@ import type {
 } from '../../schemas/sandboxEnvironment';
 import type { StoredSandboxProviderManifest } from '../../schemas/sandboxProvider';
 import type { ScheduleManifest, ScheduleRunStatus, ScheduleStatus } from '../../schemas/schedule';
-import type { SessionGrantSubjectType } from '../../schemas/sessionGrant';
 import type { SkillManifest } from '../../schemas/skill';
 import type { WebSearchProviderManifest } from '../../schemas/webSearchProvider';
+import type { AccessControlSubjectType } from '../accessControlStore';
 import type { OAuthClient, OAuthPendingAuthorizationData, OAuthServer, OAuthToken } from '../mcpServerStore';
 
 /**
@@ -51,6 +55,7 @@ export interface TurnThreadCheckpoint {
   parent: AgentParent | null;
   completion: SubAgentCompletion | null;
   pending_mcp_auth: boolean;
+  model: ModelSnapshot | null;
 }
 
 /** Turn-level checkpoint — threads live in `turn_thread`; only owned top-level keys remain. */
@@ -121,16 +126,20 @@ export interface SessionTable {
 }
 
 /**
- * Explicit read grants on a session. Rows are insert-only; revoke deletes the row.
- * PRIMARY KEY (tenant_id, session_id, subject_type, subject_id)
- * FK (session_id) → session(session_id) ON DELETE CASCADE
+ * Role grants on a resource. Rows are insert-only; revoke deletes the row.
+ * PRIMARY KEY (id)
+ * UNIQUE (tenant_id, resource_type, resource_id, subject_type, subject_id, role)
+ * FK (resource_id) → session(session_id) ON DELETE CASCADE, while sessions are the only resource
  */
 export interface AccessControlTable {
+  id: string;
   tenant_id: string;
-  session_id: string;
-  subject_type: SessionGrantSubjectType;
+  resource_type: string;
+  resource_id: string;
+  /** `user` with `subject_id = '*'` grants everyone in the tenant. */
+  subject_type: AccessControlSubjectType;
   subject_id: string;
-  granted_by_subject: JSONColumnType<Subject, Subject, Subject>;
+  role: string;
   created_at: Date;
 }
 
@@ -404,6 +413,20 @@ export interface WebSearchProviderTable {
 }
 
 /**
+ * Configured decision models — manifest pattern: identity as columns,
+ * everything else in one Zod-validated jsonb document.
+ * PRIMARY KEY (tenant_id, name)
+ */
+export interface DecisionModelTable {
+  tenant_id: string;
+  name: string;
+  is_default: boolean;
+  manifest: JSONColumnType<DecisionModelManifest, DecisionModelManifest, DecisionModelManifest>;
+  created_at: Date;
+  updated_at: Date;
+}
+
+/**
  * Configured memory provider - mirrors the Postgres `memory_provider` table.
  * PRIMARY KEY (tenant_id)
  */
@@ -583,6 +606,36 @@ export interface ScheduleRunTable {
 }
 
 /**
+ * External messaging apps connected to an agent — immutable ULID `id` PK.
+ * UNIQUE (tenant_id, agent_id, type); UNIQUE (type, external_ref)
+ * FK (agent_id) → agent(id) ON DELETE CASCADE
+ */
+export interface ChannelTable {
+  id: string;
+  tenant_id: string;
+  type: ChannelType;
+  agent_id: string;
+  /** Create-time copy of the agent's name. */
+  agent_name: string;
+  /** Inbound routing key: the Slack app id for `slack`. */
+  external_ref: string;
+  manifest: JSONColumnType<ChannelManifest, ChannelManifest, ChannelManifest>;
+  /** Mirrors `manifest.status`. */
+  status: ChannelStatus;
+  created_by_subject: JSONColumnType<Subject, Subject, Subject>;
+  created_at: Date;
+  updated_at: Date;
+}
+
+/** PRIMARY KEY (tenant_id, channel_id, thread_ref): which session an external conversation thread continues. */
+export interface ChannelSubscriptionTable {
+  tenant_id: string;
+  channel_id: string;
+  thread_ref: string;
+  session_id: string;
+}
+
+/**
  * PRIMARY KEY (id)
  * UNIQUE (tenant_id, name) — the natural lookup key.
  */
@@ -642,6 +695,39 @@ export interface OAuthPendingAuthorizationTable {
 }
 
 /**
+ * PRIMARY KEY (id).
+ */
+export interface ArtifactTable {
+  id: string;
+  tenant_id: string;
+  name: string;
+  latest_version: number;
+  latest_file_metadata: JSONColumnType<
+    ArtifactFilesMetadata,
+    ArtifactFilesMetadata | null,
+    ArtifactFilesMetadata | null
+  > | null;
+  created_by_subject: JSONColumnType<Subject, Subject, Subject>;
+  created_by_session_id: string;
+  created_by_agent_id: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+/**
+ * PRIMARY KEY (artifact_id, version); FK → artifact ON DELETE CASCADE.
+ */
+export interface ArtifactVersionTable {
+  artifact_id: string;
+  version: number;
+  files_metadata: JSONColumnType<ArtifactFilesMetadata, ArtifactFilesMetadata, ArtifactFilesMetadata>;
+  created_at: Date;
+  created_by_subject: JSONColumnType<Subject, Subject, Subject>;
+  created_by_session_id: string;
+  created_by_agent_id: string | null;
+}
+
+/**
  * Write-heat summary: `turn_thread` is the one deliberately-hot table with its hot
  * columns (`context_ids`, `current_context_usage`) isolated from the pointer-carried
  * big ones (`agent_info`, `checkpoint`); `session`, `turn`, and
@@ -668,6 +754,7 @@ export interface Database {
   model_provider: ModelProviderTable;
   web_search_provider: WebSearchProviderTable;
   memory_provider: MemoryProviderTable;
+  decision_model: DecisionModelTable;
   configuration: ConfigurationTable;
   skill: SkillTable;
   sandbox_provider: SandboxProviderTable;
@@ -677,7 +764,11 @@ export interface Database {
   sandbox_environment_secret: SandboxEnvironmentSecretTable;
   schedule: ScheduleTable;
   schedule_run: ScheduleRunTable;
+  channel: ChannelTable;
+  channel_subscription: ChannelSubscriptionTable;
   mcp_server: McpServerTable;
   oauth_token: OAuthTokenTable;
   oauth_pending_authorization: OAuthPendingAuthorizationTable;
+  artifact: ArtifactTable;
+  artifact_version: ArtifactVersionTable;
 }

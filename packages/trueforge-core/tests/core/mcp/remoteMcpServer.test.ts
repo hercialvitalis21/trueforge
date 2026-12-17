@@ -1,11 +1,14 @@
+import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Logger } from 'winston';
 import { McpConnectionError, RemoteMCP, ToolSet } from '../../../src/core';
+import { McpListLimitExceededError } from '../../../src/core/errors';
 import {
   isApprovalRequiredResponse,
   isCallToolResponseResult,
   type MCPAuthRequired,
   type ToolSchema,
 } from '../../../src/core/mcp/IMCPServer';
+import { MCP_LIST_MAX_PAGES } from '../../../src/core/mcp/pagination';
 import type { RemoteMcpHeaders } from '../../../src/core/mcp/RemoteMCP';
 import { connectRemoteMcp, type RemoteMcpFetch } from '../../../src/core/mcp/remoteMcpClient';
 import type { ToolSelectorConfig } from '../../../src/core/mcp/ToolSelectorPolicy';
@@ -122,6 +125,7 @@ function installFakeConnection(
 }
 
 function makeServer(params: {
+  name?: string | undefined;
   selectors?: ToolSelectorConfig | undefined;
   preload?: boolean | undefined;
   sessionId?: string | undefined;
@@ -135,7 +139,7 @@ function makeServer(params: {
       url: 'https://mcp.example.com/mcp',
       headers: params.headers ?? {},
       ...(params.fetch === undefined ? {} : { fetchFn: params.fetch }),
-      name: 'my-inline',
+      name: params.name ?? 'my-inline',
       description: 'my-inline MCP server',
     },
     logger: noopLogger,
@@ -155,6 +159,74 @@ function makeServer(params: {
 }
 
 describe('RemoteMCP + ToolSet', () => {
+  it('closes the live connection when the turn drops the source', async () => {
+    const state = installFakeConnection();
+    const remote = new RemoteMCP({
+      id: 'inline-id-123',
+      connection: {
+        url: 'https://mcp.example.com/mcp',
+        name: 'my-inline',
+        description: 'my-inline MCP server',
+      },
+      logger: noopLogger,
+      tracing: NOOP_AGENT_TRACING,
+      requestTimeoutMs: 60_000,
+      connectTimeoutMs: 5_000,
+      signal: new AbortController().signal,
+    });
+    await remote.listTools();
+    expect(state.closes).toBe(0);
+    await remote.close();
+    expect(state.closes).toBe(1);
+    await remote.close();
+    expect(state.closes).toBe(1);
+  });
+
+  it('fails an in-flight connect when the turn drops the source before it finishes', async () => {
+    const state = installFakeConnection();
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<Awaited<ReturnType<typeof connectRemoteMcp>>>();
+    mockConnect.mockImplementation(() => {
+      state.connectCalls += 1;
+      started.resolve();
+      return gate.promise;
+    });
+    const remote = new RemoteMCP({
+      id: 'inline-id-123',
+      connection: {
+        url: 'https://mcp.example.com/mcp',
+        name: 'my-inline',
+        description: 'my-inline MCP server',
+      },
+      logger: noopLogger,
+      tracing: NOOP_AGENT_TRACING,
+      requestTimeoutMs: 60_000,
+      connectTimeoutMs: 5_000,
+      signal: new AbortController().signal,
+    });
+
+    const pendingList = remote.listTools();
+    await started.promise;
+    const pendingClose = remote.close();
+    gate.resolve({
+      transportType: 'streamable-http',
+      sessionId: null,
+      listTools: () => Promise.resolve({ tools: [READ_TOOL] }),
+      callTool: () => Promise.resolve({ content: [{ type: 'text', text: 'ok' }] }),
+      close: () => {
+        state.closes += 1;
+        return Promise.resolve();
+      },
+    });
+
+    await pendingClose;
+    await expect(pendingList).rejects.toMatchObject({
+      name: 'Error',
+      message: "Remote MCP 'my-inline' not connected - connectIfNeeded() must run first",
+    });
+    expect(state.closes).toBe(1);
+  });
+
   it('can label tools as truefoundry-system for built-in management MCP', async () => {
     const remote = new RemoteMCP({
       id: 'trueforge:mcp',
@@ -200,7 +272,7 @@ describe('RemoteMCP + ToolSet', () => {
 
     const first = await server.listTools();
     if ('authRequired' in first) throw new Error('unexpected oauth');
-    expect(first.wasInitialized).toEqual({
+    expect(first.newConnectionInfo).toEqual({
       id: 'inline-id-123',
       name: 'my-inline',
       session_id: 'sess-1',
@@ -211,7 +283,7 @@ describe('RemoteMCP + ToolSet', () => {
     const second = await server.listTools();
     if ('authRequired' in second) throw new Error('unexpected oauth');
     // Cached: no re-connect and no duplicate init emission.
-    expect(second.wasInitialized).toBeUndefined();
+    expect(second.newConnectionInfo).toBeUndefined();
     expect(state.connectCalls).toBe(1);
   });
 
@@ -336,7 +408,10 @@ describe('RemoteMCP + ToolSet', () => {
     const server = makeServer({});
     await server.listTools();
 
-    const res = await server.callTool({ name: 'write_thing', arguments: {} }, { status: 'deny', reason: 'nope' });
+    const res = await server.callTool(
+      { name: 'write_thing', arguments: {} },
+      { approvalDecision: { status: 'deny', reason: 'nope' }, toolCallId: 'call_test', threadId: 'thread_test' },
+    );
     if (!isCallToolResponseResult(res)) throw new Error('expected result response');
     expect(res.result.isError).toBe(true);
     expect(state.callToolCalls).toBe(0);
@@ -348,13 +423,44 @@ describe('RemoteMCP + ToolSet', () => {
     await server.listTools();
     expect(state.connectCalls).toBe(1);
 
-    state.queueCallToolError(new Error('session-expired'));
+    state.queueCallToolError(new StreamableHTTPError(404, 'Session not found'));
     const res = await server.callTool({ name: 'read_thing', arguments: {} });
     if (!isCallToolResponseResult(res)) throw new Error('expected result response');
     // First attempt failed with expiry, reset + reconnect, second attempt succeeded.
     expect(state.connectCalls).toBe(2);
     expect(state.callToolCalls).toBe(2);
   });
+
+  it.each(['session-HTTP 404', 'HTTP 401 server'])(
+    'does not reconnect or start auth when the aggregate-limit error embeds server name %p',
+    async serverName => {
+      let listCalls = 0;
+      let connects = 0;
+      mockConnect.mockImplementation(() => {
+        connects += 1;
+        return Promise.resolve({
+          transportType: 'streamable-http' as const,
+          sessionId: 'sess-1',
+          listTools: () => {
+            listCalls += 1;
+            return Promise.resolve({ tools: [], nextCursor: `cursor-${listCalls}` });
+          },
+          callTool: () => Promise.reject(new Error('unused')),
+          close: () => Promise.resolve(),
+        });
+      });
+      const onUnauthorized = jest.fn();
+      const server = makeServer({
+        name: serverName,
+        headers: () => Promise.resolve({ headers: {}, onUnauthorized }),
+      });
+
+      await expect(server.listTools()).rejects.toBeInstanceOf(McpListLimitExceededError);
+      expect(connects).toBe(1);
+      expect(listCalls).toBe(MCP_LIST_MAX_PAGES + 1);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not close the shared transport while a sibling call is in flight', async () => {
     const state = installFakeConnection({ sessionId: 'sess-1' });
@@ -365,7 +471,7 @@ describe('RemoteMCP + ToolSet', () => {
     const hanging = server.callTool({ name: 'read_thing', arguments: {} });
     await hold.started;
 
-    state.queueCallToolError(new Error('session-expired'));
+    state.queueCallToolError(new StreamableHTTPError(404, 'Session not found'));
     const retried = await server.callTool({ name: 'write_thing', arguments: {} });
     if (!isCallToolResponseResult(retried)) throw new Error('expected result response');
     expect(retried.result.isError).toBeFalsy();
@@ -388,12 +494,12 @@ describe('RemoteMCP + ToolSet', () => {
     const hanging = server.callTool({ name: 'read_thing', arguments: {} });
     await hold.started;
 
-    state.queueCallToolError(new Error('session-expired'));
+    state.queueCallToolError(new StreamableHTTPError(404, 'Session not found'));
     const retried = await server.callTool({ name: 'write_thing', arguments: {} });
     if (!isCallToolResponseResult(retried)) throw new Error('expected result response');
     expect(state.connectCalls).toBe(2);
 
-    hold.fail(new Error('session-expired'));
+    hold.fail(new StreamableHTTPError(404, 'Session not found'));
     const hung = await hanging;
     if (!isCallToolResponseResult(hung)) throw new Error('expected result response');
     expect(hung.result.isError).toBeFalsy();
@@ -473,6 +579,56 @@ describe('RemoteMCP + ToolSet', () => {
     expect(state.callToolCalls).toBe(0);
   });
 
+  it('returns authRequired when the resolver offers consent for a 401', async () => {
+    installFakeConnection({ connectError: new McpConnectionError('upstream 401', 401) });
+    const authRequired: MCPAuthRequired = {
+      servers: [{ id: 'inline-id-123', name: 'my-inline', auth_url: 'https://auth.example/consent' }],
+    };
+    const server = makeServer({
+      headers: () => Promise.resolve({ headers: {}, onUnauthorized: () => Promise.resolve(authRequired) }),
+    });
+
+    await expect(server.listTools()).resolves.toEqual({ authRequired });
+  });
+
+  it('drops the rejected connection when a call gets a 401 with consent, so the next call reconnects', async () => {
+    const state = installFakeConnection({ sessionId: 'sess-1' });
+    const authRequired: MCPAuthRequired = {
+      servers: [{ id: 'inline-id-123', name: 'my-inline', auth_url: 'https://auth.example/consent' }],
+    };
+    const server = makeServer({
+      headers: () => Promise.resolve({ headers: {}, onUnauthorized: () => Promise.resolve(authRequired) }),
+    });
+
+    await server.listTools();
+    state.queueCallToolError(Object.assign(new Error('HTTP 401'), { code: 401 }));
+    await expect(server.callTool({ name: 'read_thing', arguments: {} })).resolves.toEqual({ authRequired });
+    await server.callTool({ name: 'read_thing', arguments: {} });
+
+    expect(state.connectCalls).toBe(2);
+  });
+
+  it('throws the 401 when the resolver offers no consent', async () => {
+    installFakeConnection({ connectError: new McpConnectionError('upstream 401', 401) });
+    const server = makeServer({
+      headers: () => Promise.resolve({ headers: {} }),
+    });
+
+    await expect(server.listTools()).rejects.toMatchObject({ statusCode: 401 });
+  });
+
+  it('propagates the resolver error when the consent lookup fails', async () => {
+    installFakeConnection({ connectError: new McpConnectionError('upstream 401', 401) });
+    const server = makeServer({
+      headers: () => Promise.resolve({ headers: {}, onUnauthorized: () => Promise.reject(new Error('lookup failed')) }),
+    });
+
+    await expect(server.listTools()).rejects.toMatchObject({
+      message: 'lookup failed',
+      cause: expect.objectContaining({ statusCode: 401 }),
+    });
+  });
+
   it('emits init for a stateless (SSE) server on connect (matches gateway strict-compare behavior)', async () => {
     // Stateless connection reports a null session id.
     installFakeConnection({ sessionId: null });
@@ -482,7 +638,7 @@ describe('RemoteMCP + ToolSet', () => {
     const firstTurn = makeServer({});
     const first = await firstTurn.listTools();
     if ('authRequired' in first) throw new Error('unexpected oauth');
-    expect(first.wasInitialized).toEqual({
+    expect(first.newConnectionInfo).toEqual({
       id: 'inline-id-123',
       name: 'my-inline',
       session_id: undefined,
@@ -493,7 +649,7 @@ describe('RemoteMCP + ToolSet', () => {
     const secondTurn = makeServer({ sessionId: undefined });
     const second = await secondTurn.listTools();
     if ('authRequired' in second) throw new Error('unexpected oauth');
-    expect(second.wasInitialized).toMatchObject({ id: 'inline-id-123', name: 'my-inline' });
+    expect(second.newConnectionInfo).toMatchObject({ id: 'inline-id-123', name: 'my-inline' });
   });
 
   it('resolves dynamic headers from the resolver and connects normally', async () => {

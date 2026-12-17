@@ -81,6 +81,8 @@ export function savedAgentAccess(input: {
   const { client, requestContext: context } = input;
   const agentId = requireTrueFoundryAgentExternalId(input.agent);
   const callerAuthorization = context.user_credential;
+  // A turn the agent runs on its own (e.g. a channel turn) has the agent as its subject and needs only its token.
+  const actsAsItself = context.subject.type === 'agent' && context.subject.id === agentId;
   let pending: Promise<VendedTokens> | undefined;
 
   const vendToken = (): Promise<VendedTokens> => {
@@ -90,7 +92,11 @@ export function savedAgentAccess(input: {
         agentId,
       });
       pending = client
-        .vendToken({ subject: context.subject, agentId, tenantName: context.tenant_id })
+        .vendToken({
+          ...(actsAsItself ? {} : { subject: context.subject }),
+          agentId,
+          tenantName: context.tenant_id,
+        })
         .catch((error: unknown) => {
           pending = undefined;
           throw error;
@@ -118,15 +124,18 @@ export function savedAgentAccess(input: {
   };
 }
 
-/** Token of whoever made the request. */
+/** Caller bearer. A missing credential rejects when the resolver runs, not when it is built. */
 export function callerAccessToken(context: RequestContext): ResolveServiceFoundryAuthorization {
-  if (context.user_credential === null) {
-    throw new HTTPException(401, {
-      message: 'Authentication token required to list or call TrueFoundry models, MCP servers, skills, and agents',
-    });
-  }
-  const token = context.user_credential;
-  return () => Promise.resolve(token);
+  return () => {
+    if (context.user_credential === null) {
+      return Promise.reject(
+        new HTTPException(401, {
+          message: 'Authentication token required to list or call TrueFoundry models, MCP servers, skills, and agents',
+        }),
+      );
+    }
+    return Promise.resolve(context.user_credential);
+  };
 }
 
 /**

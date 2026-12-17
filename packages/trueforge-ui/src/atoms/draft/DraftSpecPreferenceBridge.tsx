@@ -1,10 +1,18 @@
 'use client';
 
-import { useTrueForgeAgentSpec, useTrueForgeUpdateAgentSpec } from '@truefoundry/trueforge-assistant-ui-runtime';
+import {
+  fixedModelName,
+  modelParams,
+  useTrueForgeAgentSpec,
+  useTrueForgeUpdateAgentSpec,
+} from '@truefoundry/trueforge-assistant-ui-runtime';
 import { useEffect, useRef } from 'react';
 
 import {
+  chatAutoModelDefaultPending,
   type DraftPreferenceKind,
+  markChatAutoModelDefaulted,
+  persistedArtifactsEnabled,
   persistedMemoryEnabled,
   persistedWebSearchEnabled,
   recoverMemoryAfterCapabilityAvailable,
@@ -14,10 +22,17 @@ import {
 } from '../../server/draftSpecPreferences.js';
 import { useServerCapabilities } from '../../server/ServerContext.js';
 import { useShellMode } from '../../server/ShellModeContext.js';
-import type { AgentSkill, AgentSpec, ConnectorState, ModelSelection } from '../../server/types.js';
+import type {
+  AgentBuilderCapabilitiesResponse,
+  AgentSkill,
+  AgentSpec,
+  ConnectorState,
+  ModelSelection,
+} from '../../server/types.js';
 import { mountName } from '../lib/mountName.js';
+import { AUTO_MODEL, AUTO_MODEL_PATCH, keepsAutoModel, modelSelectionKey } from './autoModel.js';
 import { useDraftCatalog } from './DraftCatalogProvider.js';
-import { modelPatchWithReasoningEffort } from './reasoningEffort.js';
+import { hasReasoningEfforts, modelPatchWithReasoningEffort } from './reasoningEffort.js';
 import { skillFamilyId } from './SkillVersionSelector.js';
 
 function readDraftSandboxEnabled(spec: AgentSpec): boolean | undefined {
@@ -74,21 +89,28 @@ export function reconcileDraftSpecPreferences({
   skills,
   connectors,
   skillsEnabled,
+  isAutoModelKept,
+  replaceMissingModel,
 }: {
   agentSpec: AgentSpec;
   models: ModelSelection[];
   skills: AgentSkill[];
   connectors: ConnectorState[];
   skillsEnabled: boolean | undefined;
+  isAutoModelKept: boolean;
+  /** False for a resumed chat: keep the saved model instead of rewriting it when the catalog no longer lists it. */
+  replaceMissingModel?: boolean;
 }): Partial<AgentSpec> {
   const update: Partial<AgentSpec> = {};
-  const selectedModel = agentSpec.model.name.trim();
-  if (!models.some(model => model.name === selectedModel)) {
+  const selectedModel = modelSelectionKey(agentSpec.model).trim();
+  const modelAvailable =
+    selectedModel === AUTO_MODEL ? isAutoModelKept : models.some(model => model.name === selectedModel);
+  if (replaceMissingModel !== false && !modelAvailable) {
     const fallback = models[0];
     if (fallback !== undefined) {
       update.model = modelPatchWithReasoningEffort(
         fallback.name,
-        agentSpec.model.params,
+        modelParams(agentSpec.model),
         fallback.properties.reasoningEfforts,
       );
     }
@@ -121,32 +143,35 @@ export function reconcileDraftSpecPreferences({
 export function reconcileDraftSandbox({
   agentSpec,
   sandboxEnabled,
+  artifactsStatus,
+  artifactsExplicitOff = false,
+  editsStoredSpec = false,
   kind = 'agent',
 }: {
   agentSpec: AgentSpec;
   sandboxEnabled: boolean | null | undefined;
+  artifactsStatus?: NonNullable<AgentBuilderCapabilitiesResponse['data']['artifacts']>['status'] | undefined;
+  /** User turned Artifacts off in New Chat. Not set when Artifacts were off only because no sandbox was available. */
+  artifactsExplicitOff?: boolean;
+  /** An existing chat keeps its stored artifacts value as-is; only its sandbox follows capabilities. */
+  editsStoredSpec?: boolean;
   kind?: DraftPreferenceKind;
 }): Partial<AgentSpec> {
   if (kind === 'chat') {
     if (sandboxEnabled == null) return {};
     const current = readDraftSandboxEnabled(agentSpec);
-    if (sandboxEnabled === true && current !== true) {
-      return {
-        config: {
-          ...agentSpec.config,
-          sandbox: { ...agentSpec.config?.sandbox, enabled: true },
-        },
-      };
-    }
-    if (sandboxEnabled === false && current === true) {
-      return {
-        config: {
-          ...agentSpec.config,
-          sandbox: { ...agentSpec.config?.sandbox, enabled: false },
-        },
-      };
-    }
-    return {};
+    const sandboxInSync = sandboxEnabled ? current === true : current !== true;
+    // When a New Chat has a sandbox and the tenant supports artifacts, we turn them on unless the user opted out.
+    const wantArtifacts = sandboxEnabled && artifactsStatus === 'enabled' && !artifactsExplicitOff;
+    const artifactsInSync = editsStoredSpec || (agentSpec.config?.artifacts?.enabled === true) === wantArtifacts;
+    if (sandboxInSync && artifactsInSync) return {};
+    return {
+      config: {
+        ...agentSpec.config,
+        ...(sandboxInSync ? {} : { sandbox: { ...agentSpec.config?.sandbox, enabled: sandboxEnabled } }),
+        ...(editsStoredSpec ? {} : { artifacts: { enabled: wantArtifacts } }),
+      },
+    };
   }
 
   const nextSpec = withCapabilitiesSandbox(agentSpec, sandboxEnabled);
@@ -212,8 +237,8 @@ export function reconcileDraftMemory({
 /**
  * Mirrors plain-draft composer choices into the shell seed and removes catalog
  * entries that disappeared since those choices were stored.
- * New Chat and New Agent keep separate seeds; chat persists web-search only
- * among runtime config fields.
+ * New Chat and New Agent keep separate seeds; chat persists only the web-search,
+ * TrueForge, and artifacts toggles among runtime config fields.
  */
 export function DraftSpecPreferenceBridge() {
   const { mode, pendingSessionId, rememberDraftSpec } = useShellMode();
@@ -221,9 +246,11 @@ export function DraftSpecPreferenceBridge() {
   const updateAgentSpec = useTrueForgeUpdateAgentSpec();
   const capabilities = useServerCapabilities();
   const sandboxEnabled = capabilities?.sandbox.enabled;
+  const artifactsStatus = capabilities?.artifacts?.status;
   const webSearchEnabled = capabilities?.webSearch?.enabled;
   // Capabilities omit memory when no provider is configured, which means unavailable.
   const memoryEnabled = capabilities == null ? undefined : (capabilities.memory?.enabled ?? false);
+  const isAutoModelKept = keepsAutoModel(capabilities);
   const prevWebSearchEnabledRef = useRef(webSearchEnabled);
   const prevMemoryEnabledRef = useRef(memoryEnabled);
   const { models, skills, connectors, loaded, error, ensureLoaded } = useDraftCatalog();
@@ -237,24 +264,67 @@ export function DraftSpecPreferenceBridge() {
   // An existing chat or a saved agent keeps the web search it was stored with, matching
   // the server: the tenant switch gates turning web search on, not keeping it on.
   const editsStoredSpec = preferenceKind === 'chat' ? draftSessionId != null : boundAgentId != null;
+  const previousModelNameRef = useRef<string | null>(null);
+  // When storage can't persist the marker, this stops the switch from re-forcing Auto over later picks.
+  const autoModelDefaultAppliedRef = useRef(false);
   useEffect(() => {
     if (isPlainDraft) ensureLoaded();
   }, [ensureLoaded, isPlainDraft]);
 
   useEffect(() => {
-    if (isPlainDraft && canReconcileLiveSpec && agentSpec != null) {
-      rememberDraftSpec(agentSpec, preferenceKind);
+    if (!isMutableDraft) {
+      previousModelNameRef.current = null;
+      return;
     }
-  }, [agentSpec, canReconcileLiveSpec, isPlainDraft, preferenceKind, rememberDraftSpec]);
+    const selected = models.find(model => model.name === (agentSpec && fixedModelName(agentSpec.model)));
+    if (agentSpec == null || selected === undefined) return;
+    const previousName = previousModelNameRef.current;
+    previousModelNameRef.current = selected.name;
+    // Clear a sticky effort only when the selection changes onto a model with no efforts.
+    // An effort set while staying on the current model is explicit.
+    if (!canReconcileLiveSpec || updateAgentSpec == null) return;
+    if (previousName === null || previousName === selected.name) return;
+    if (
+      hasReasoningEfforts(selected.properties.reasoningEfforts) ||
+      modelParams(agentSpec.model)?.reasoningEffort === undefined
+    ) {
+      return;
+    }
+    updateAgentSpec({
+      model: modelPatchWithReasoningEffort(selected.name, modelParams(agentSpec.model), undefined),
+    });
+  }, [agentSpec, canReconcileLiveSpec, isMutableDraft, models, updateAgentSpec]);
+
+  useEffect(() => {
+    if (isPlainDraft && canReconcileLiveSpec && agentSpec != null) {
+      rememberDraftSpec(agentSpec, preferenceKind, { editsStoredSpec });
+    }
+  }, [agentSpec, canReconcileLiveSpec, editsStoredSpec, isPlainDraft, preferenceKind, rememberDraftSpec]);
 
   useEffect(() => {
     // New Chat mirrors capabilities onto the live draft; New Agent only disables when unavailable.
     if (!isPlainDraft || !canReconcileLiveSpec || agentSpec == null || updateAgentSpec == null) return;
-    const update = reconcileDraftSandbox({ agentSpec, sandboxEnabled, kind: preferenceKind });
+    const update = reconcileDraftSandbox({
+      agentSpec,
+      sandboxEnabled,
+      artifactsStatus,
+      artifactsExplicitOff: persistedArtifactsEnabled() === false,
+      editsStoredSpec,
+      kind: preferenceKind,
+    });
     if (Object.keys(update).length > 0) {
       updateAgentSpec(update);
     }
-  }, [agentSpec, canReconcileLiveSpec, isPlainDraft, preferenceKind, sandboxEnabled, updateAgentSpec]);
+  }, [
+    agentSpec,
+    artifactsStatus,
+    canReconcileLiveSpec,
+    editsStoredSpec,
+    isPlainDraft,
+    preferenceKind,
+    sandboxEnabled,
+    updateAgentSpec,
+  ]);
 
   useEffect(() => {
     const previousMemoryEnabled = prevMemoryEnabledRef.current;
@@ -320,6 +390,27 @@ export function DraftSpecPreferenceBridge() {
   ]);
 
   useEffect(() => {
+    // One-time: the first time Auto is enabled for this user, switch the New Chat draft to it.
+    if (!isPlainDraft || preferenceKind !== 'chat' || editsStoredSpec) return;
+    if (!canReconcileLiveSpec || agentSpec == null || updateAgentSpec == null) return;
+    if (capabilities?.autoModelRouting.status !== 'enabled' || autoModelDefaultAppliedRef.current) return;
+    if (!chatAutoModelDefaultPending()) return;
+    autoModelDefaultAppliedRef.current = true;
+    markChatAutoModelDefaulted(agentSpec);
+    if (agentSpec.model.type !== 'auto') {
+      updateAgentSpec({ model: AUTO_MODEL_PATCH });
+    }
+  }, [
+    agentSpec,
+    canReconcileLiveSpec,
+    capabilities?.autoModelRouting.status,
+    editsStoredSpec,
+    isPlainDraft,
+    preferenceKind,
+    updateAgentSpec,
+  ]);
+
+  useEffect(() => {
     if (
       !isPlainDraft ||
       !canReconcileLiveSpec ||
@@ -337,6 +428,9 @@ export function DraftSpecPreferenceBridge() {
       skills,
       connectors,
       skillsEnabled: capabilities?.skill.enabled,
+      isAutoModelKept,
+      // Opening a saved chat must not PATCH a new model onto it. New Chat still fills a missing name.
+      replaceMissingModel: !(preferenceKind === 'chat' && draftSessionId != null),
     });
     if (Object.keys(update).length > 0) {
       updateAgentSpec(update);
@@ -346,10 +440,13 @@ export function DraftSpecPreferenceBridge() {
     canReconcileLiveSpec,
     capabilities?.skill.enabled,
     connectors,
+    draftSessionId,
     error,
     isPlainDraft,
+    isAutoModelKept,
     loaded,
     models,
+    preferenceKind,
     skills,
     updateAgentSpec,
   ]);

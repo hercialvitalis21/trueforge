@@ -26,6 +26,7 @@ export {
   isNonTerminalTurnState,
 } from './schemas/turn';
 export type {
+  CreateTurnUserMessage,
   LegacyTurnInputItem,
   NonTerminalTurnState,
   TerminalTurnState,
@@ -41,7 +42,6 @@ export {
   SessionSchema,
   SessionSourceScheduleSchema,
   SessionSourceSchema,
-  SessionSourceServiceSchema,
   SessionSourceTypeSchema,
 } from './schemas/session';
 export type {

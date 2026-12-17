@@ -49,7 +49,8 @@ export type AgentHarnessErrorCode =
   | 'agent_sandbox_required'
   | 'tool_name_collision'
   | 'mcp_connection_failed'
-  | 'capability_state_error';
+  | 'capability_state_error'
+  | 'auto_model_unavailable';
 
 export class AgentHarnessError extends Error {
   constructor(
@@ -103,6 +104,16 @@ export class McpConnectionError extends AgentHarnessError {
   ) {
     super('mcp_connection_failed', applyErrorPrefix({ prefix: MCP_ERROR_PREFIX, message }), options);
     this.name = 'McpConnectionError';
+  }
+}
+
+/**
+ * A remote MCP server's paginated listing exceeded the aggregate page, item, or byte caps.
+ */
+export class McpListLimitExceededError extends McpConnectionError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, 502, options);
+    this.name = 'McpListLimitExceededError';
   }
 }
 

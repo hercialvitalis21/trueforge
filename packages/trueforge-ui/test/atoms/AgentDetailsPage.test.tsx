@@ -102,7 +102,7 @@ const detail: AgentDetail = {
   name: 'release-notes-writer',
   description: 'Produces concise release notes from merged PRs.',
   agentSpec: {
-    model: { name: 'openai/gpt-5.1', params: { maxTokens: 16000 } },
+    model: { type: 'fixed', name: 'openai/gpt-5.1', params: { maxTokens: 16000 } },
     instructions: '# Who you are\n\nWrite concise release notes.',
     skills: [{ name: 'release-writing' }],
     mcpServers: [{ name: 'github' }],
@@ -228,7 +228,7 @@ describe('AgentDetailsPage', () => {
     const deleteAgent = vi.fn(async () => {});
     renderPage({ serverOverrides: { deleteAgent } });
 
-    expect(await screen.findByRole('button', { name: 'Try agent' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Chat with agent' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Edit agent' })).not.toBeInTheDocument();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Actions for release-notes-writer' }));
@@ -264,8 +264,8 @@ describe('AgentDetailsPage', () => {
       },
     });
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Try agent' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('button', { name: 'Try agent' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Chat with agent' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Chat with agent' }));
     expect(screen.getByTestId('shell-mode')).toHaveTextContent('agent-1:false');
 
     fireEvent.click(screen.getByRole('button', { name: 'Actions for release-notes-writer' }));
@@ -352,7 +352,7 @@ describe('AgentDetailsPage', () => {
     });
 
     expect(await screen.findByRole('tab', { name: 'Metrics' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByText('Metrics deep link')).toBeInTheDocument();
+    expect(await screen.findByText('Metrics deep link')).toBeInTheDocument();
   });
 
   it('shows an agent-scoped Schedules tab when supported', async () => {
@@ -389,7 +389,7 @@ describe('AgentDetailsPage', () => {
       expect(listSessions).not.toHaveBeenCalled();
 
       fireEvent.click(screen.getByRole('tab', { name: 'Schedules' }));
-      expect(screen.getByRole('heading', { name: 'Best viewed on desktop' })).toBeInTheDocument();
+      expect(await screen.findByRole('heading', { name: 'Best viewed on desktop' })).toBeInTheDocument();
       expect(screen.queryByText('Schedules mounted')).not.toBeInTheDocument();
     });
   });
@@ -405,7 +405,7 @@ describe('AgentDetailsPage', () => {
       });
 
       expect(await screen.findByRole('tab', { name: 'Sessions' })).toHaveAttribute('aria-selected', 'true');
-      expect(screen.getByRole('heading', { name: 'Best viewed on desktop' })).toBeInTheDocument();
+      expect(await screen.findByRole('heading', { name: 'Best viewed on desktop' })).toBeInTheDocument();
       expect(screen.queryByText('Sessions mounted')).not.toBeInTheDocument();
       expect(listSessions).not.toHaveBeenCalled();
     });
@@ -423,7 +423,7 @@ describe('AgentDetailsPage', () => {
       });
 
       expect(await screen.findByRole('tab', { name: 'Schedules' })).toHaveAttribute('aria-selected', 'true');
-      expect(screen.getByRole('heading', { name: 'Best viewed on desktop' })).toBeInTheDocument();
+      expect(await screen.findByRole('heading', { name: 'Best viewed on desktop' })).toBeInTheDocument();
       expect(screen.queryByText('Schedules mounted')).not.toBeInTheDocument();
     });
   });
@@ -591,7 +591,7 @@ describe('AgentDetailsPage', () => {
         data: sessionRows.map(row => ({ ...row, id: 'sess-2', title: 'Second page session' })),
       });
     });
-    expect(screen.getByText('Second page session')).toBeInTheDocument();
+    expect(await screen.findByText('Second page session')).toBeInTheDocument();
     expect(screen.queryByRole('status', { name: 'Loading more sessions' })).not.toBeInTheDocument();
   });
 
@@ -624,7 +624,7 @@ describe('AgentDetailsPage', () => {
       expect(getSession).toHaveBeenCalledWith({ sessionId: 'sess-1' });
       expect(listSessionEvents).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }));
     });
-    expect(screen.getByText('timeline-body')).toBeInTheDocument();
+    expect(await screen.findByText('timeline-body')).toBeInTheDocument();
   });
 
   it('stays on Overview when the URL only has an unrelated chat sessionId', async () => {

@@ -9,6 +9,8 @@ from .settings_capability_section import SettingsCapabilitySection
 
 
 class SettingsCapability(UncheckedBaseModel):
+    auto_model_routing: SettingsCapabilitySection
+    decision_models: SettingsCapabilitySection
     mcp_servers: SettingsCapabilitySection
     memory_providers: SettingsCapabilitySection
     model_providers: SettingsCapabilitySection

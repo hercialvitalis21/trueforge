@@ -1,27 +1,40 @@
 'use client';
 
+import { useQuery } from '@tanstack/react-query';
 import { Suspense, useCallback, useEffect, useState } from 'react';
+
 import { useTrackAnalytics } from '../../analytics/AnalyticsProvider.js';
 import { AnalyticsEvents } from '../../analytics/events.js';
 import { useSessionShareSearch } from '../../hooks/useSessionShareSearch.js';
+import { Icon } from '../../icons/Icon.js';
+import { useServerQueryClient } from '../../server/queryClient.js';
+import { queryKeys } from '../../server/queryKeys.js';
+import { isMetricsChromeEnabled, isSchedulesChromeEnabled } from '../../server/serverChrome.js';
 import {
   useOptionalAgentMetricsServer,
   useOptionalAgentSessionsServer,
   useOptionalScheduleServer,
 } from '../../server/ServerContext.js';
 import { useShellMode } from '../../server/ShellModeContext.js';
-import { isMetricsChromeEnabled, isSchedulesChromeEnabled } from '../../server/serverChrome.js';
-import type { AgentDetail, CodeSnippet } from '../../server/types.js';
+import type { AgentSessionsServer } from '../../server/types.js';
 import { useSlot } from '../../theme/SlotsProvider.js';
 import { defaultMetricsTimeRange, libraryAgentTabFromSearch } from '../../utils/sessionShareUrl.js';
 import { DesktopOnlyNotice } from '../DesktopOnlyNotice.js';
+import { cn } from '../lib/cn.js';
 import { isMobileNavDrawerOpen } from '../lib/isMobileNavDrawerOpen.js';
 import { useIsMobile } from '../lib/useIsMobile.js';
+import { Button } from '../primitives/Button.js';
 import { Skeleton } from '../primitives/Skeleton.js';
 import type { AgentDetailsPageProps } from './types.js';
 
+function requireSessionsServer(server: AgentSessionsServer | null): AgentSessionsServer {
+  if (server == null) throw new Error('Agent details require a sessions server.');
+  return server;
+}
+
 export function AgentDetailsPage({ agentId }: AgentDetailsPageProps) {
   const sessionsServer = useOptionalAgentSessionsServer();
+  const queryClient = useServerQueryClient();
   const metricsServer = useOptionalAgentMetricsServer();
   const scheduleServer = useOptionalScheduleServer();
   const shell = useShellMode();
@@ -45,11 +58,20 @@ export function AgentDetailsPage({ agentId }: AgentDetailsPageProps) {
   const AgentMetrics = useSlot('AgentMetrics');
   const AgentMetricsTimeRangeFilter = useSlot('AgentMetricsTimeRangeFilter');
   const AgentCodeSnippets = useSlot('AgentCodeSnippets');
-  const [detail, setDetail] = useState<AgentDetail>();
-  const [detailFailed, setDetailFailed] = useState(false);
-  const [snippets, setSnippets] = useState<CodeSnippet[]>();
-  const [snippetsFailed, setSnippetsFailed] = useState(false);
   const [metricsTimeRange, setMetricsTimeRange] = useState(defaultMetricsTimeRange);
+  const [sessionsRefreshKey, setSessionsRefreshKey] = useState(0);
+  const [isRefreshingSessions, setIsRefreshingSessions] = useState(false);
+
+  const handleRefreshSessions = useCallback(() => {
+    track(AnalyticsEvents.AgentDetails.SESSIONS_REFRESHED, { agent_id: agentId });
+    setIsRefreshingSessions(true);
+    setSessionsRefreshKey(key => key + 1);
+  }, [agentId, track]);
+
+  // The spinner stays on until the refetch triggered by the refresh key finishes loading.
+  const handleSessionsLoadingChange = useCallback((loading: boolean) => {
+    if (!loading) setIsRefreshingSessions(false);
+  }, []);
 
   const goBack = useCallback(() => {
     updateShareSearch({
@@ -58,6 +80,7 @@ export function AgentDetailsPage({ agentId }: AgentDetailsPageProps) {
       tab: null,
       view: null,
       timeRange: null,
+      createdByMe: null,
     });
     shell.closeLibraryAgent();
   }, [shell, updateShareSearch]);
@@ -80,37 +103,28 @@ export function AgentDetailsPage({ agentId }: AgentDetailsPageProps) {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [goBack]);
 
-  useEffect(() => {
-    if (sessionsServer == null) return;
-    let cancelled = false;
-    void sessionsServer.getAgent({ agentId }).then(
-      result => {
-        if (!cancelled) setDetail(result);
-      },
-      () => {
-        if (!cancelled) setDetailFailed(true);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [agentId, sessionsServer]);
+  const detailQuery = useQuery(
+    {
+      queryKey: queryKeys.agentDetails.agent(agentId),
+      queryFn: () => requireSessionsServer(sessionsServer).getAgent({ agentId }),
+      enabled: sessionsServer != null,
+    },
+    queryClient,
+  );
+  const detail = detailQuery.data;
+  const detailFailed = detail == null && detailQuery.isError;
 
-  useEffect(() => {
-    if (activeTab !== 'code' || sessionsServer == null || snippets !== undefined || snippetsFailed) return;
-    let cancelled = false;
-    void sessionsServer.getCodeSnippets({ agentId }).then(
-      result => {
-        if (!cancelled) setSnippets(result);
-      },
-      () => {
-        if (!cancelled) setSnippetsFailed(true);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTab, agentId, sessionsServer, snippets, snippetsFailed]);
+  // Snippets load on first visit to the code tab and stay cached afterwards.
+  const snippetsQuery = useQuery(
+    {
+      queryKey: queryKeys.agentDetails.codeSnippets(agentId),
+      queryFn: () => requireSessionsServer(sessionsServer).getCodeSnippets({ agentId }),
+      enabled: sessionsServer != null && activeTab === 'code',
+    },
+    queryClient,
+  );
+  const snippets = snippetsQuery.data;
+  const snippetsFailed = snippets == null && snippetsQuery.isError;
 
   let content;
   if (sessionsServer == null) {
@@ -140,7 +154,11 @@ export function AgentDetailsPage({ agentId }: AgentDetailsPageProps) {
   } else if (activeTab === 'overview') {
     content = <AgentOverview detail={detail} />;
   } else if (activeTab === 'sessions') {
-    content = isMobile ? <DesktopOnlyNotice /> : <AgentSessions agentId={agentId} />;
+    content = isMobile ? (
+      <DesktopOnlyNotice />
+    ) : (
+      <AgentSessions agentId={agentId} refreshKey={sessionsRefreshKey} onLoadingChange={handleSessionsLoadingChange} />
+    );
   } else if (activeTab === 'schedules') {
     content = isMobile ? <DesktopOnlyNotice /> : <SchedulesPage agentId={agentId} />;
   } else if (activeTab === 'metrics') {
@@ -165,19 +183,33 @@ export function AgentDetailsPage({ agentId }: AgentDetailsPageProps) {
     content = <AgentCodeSnippets snippets={snippets} />;
   }
 
+  let tabsEnd = null;
+  if (activeTab === 'metrics') {
+    tabsEnd = <AgentMetricsTimeRangeFilter timeRange={metricsTimeRange} onTimeRangeChange={setMetricsTimeRange} />;
+  } else if (activeTab === 'sessions' && !isMobile && detail != null) {
+    tabsEnd = (
+      <Button.Secondary
+        type="button"
+        aria-label="Refresh sessions"
+        title="Refresh sessions"
+        disabled={isRefreshingSessions}
+        onClick={handleRefreshSessions}
+      >
+        <Icon name="refresh-cw" className={cn('size-3.5', isRefreshingSessions && 'animate-spin')} />
+        Refresh
+      </Button.Secondary>
+    );
+  }
+
   return (
-    <div className="flex h-full min-h-0 w-full flex-col bg-primary-bg">
+    <div className="flex h-full min-h-0 w-full flex-col bg-card-bg">
       <AgentDetailsHeader agentId={agentId} detail={detail} onBack={goBack} />
       {sessionsServer != null && !detailFailed ? (
         <AgentDetailsTabs
           activeTab={activeTab}
           showMetrics={showMetrics}
           showSchedules={showSchedules}
-          end={
-            activeTab === 'metrics' ? (
-              <AgentMetricsTimeRangeFilter timeRange={metricsTimeRange} onTimeRangeChange={setMetricsTimeRange} />
-            ) : null
-          }
+          end={tabsEnd}
           onTabChange={tab => {
             track(AnalyticsEvents.AgentDetails.TAB_CHANGED, { agent_id: agentId, tab });
             updateShareSearch({
@@ -185,6 +217,7 @@ export function AgentDetailsPage({ agentId }: AgentDetailsPageProps) {
               tab,
               view: null,
               timeRange: null,
+              createdByMe: null,
               ...(tab === 'sessions' ? {} : { sessionId: null }),
             });
           }}

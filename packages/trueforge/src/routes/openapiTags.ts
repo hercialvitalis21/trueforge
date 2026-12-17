@@ -13,7 +13,9 @@ export enum OpenApiTag {
   CONFIGURATION = 'Configuration',
   AGENTS = 'Agents',
   SCHEDULES = 'Schedules',
+  CHANNELS = 'Channels',
   AGENT_SESSIONS = 'Agent Sessions',
+  ARTIFACTS = 'Artifacts',
 }
 
 /** Document-level tag order for `/api/v1/docs` and Mintlify. */
@@ -31,5 +33,7 @@ export const OPENAPI_DOCUMENT_TAGS: { name: OpenApiTag }[] = [
   { name: OpenApiTag.CONFIGURATION },
   { name: OpenApiTag.AGENTS },
   { name: OpenApiTag.SCHEDULES },
+  { name: OpenApiTag.CHANNELS },
   { name: OpenApiTag.AGENT_SESSIONS },
+  { name: OpenApiTag.ARTIFACTS },
 ];

@@ -1,10 +1,21 @@
 /**
  * Bound session handle: starts turns via {@link SessionHandle.createTurn}.
  */
+import { AgentHarnessError } from '../core/errors';
 import { newEventId, type TurnUserEvent, type UserMessage } from '../core/events/schema';
+import { AUTO_MODEL } from '../core/llm/model';
+import { routingConversation } from '../core/modelRouting/conversation';
+import type { RouteInput } from '../core/modelRouting/router';
 import type { AgentDefinition } from '../core/runtime/AgentDefinition';
+import { modelSnapshotFromAgent } from '../core/runtime/AgentModel';
 import { AgentThread } from '../core/runtime/AgentThread';
-import type { AgentThreadAppendContext, AgentThreadSnapshot } from '../core/runtime/AgentThread.types';
+import type {
+  AgentInfo,
+  AgentThreadAppendContext,
+  AgentThreadConstructorInput,
+  AgentThreadSnapshot,
+  ModelSnapshot,
+} from '../core/runtime/AgentThread.types';
 import { AgentThreadOrchestrator } from '../core/runtime/AgentThreadOrchestrator';
 import type { CreateDynamicSubAgentThread } from '../core/runtime/CreateDynamicSubAgentThread';
 import type { HarnessSandbox } from '../core/sandbox/Sandbox';
@@ -42,11 +53,12 @@ export function resolvePreviousTurnId(
 }
 
 function toNewThreadInit(snapshot: AgentThreadSnapshot): NewThreadInit {
-  const { context, current_context_usage, completion, capability_state, ...rest } = snapshot;
+  const { context, current_context_usage, completion, capability_state, model, ...rest } = snapshot;
   void context;
   void current_context_usage;
   void completion;
   void capability_state;
+  void model;
   return rest;
 }
 
@@ -104,6 +116,18 @@ function threadsRecordFromMap(threads: Map<string, AgentThread>): Record<string,
 // synthesizes it; later turns always carry it in the previous snapshot.
 function threadIdsForCurrentTurn(snapshot: TurnSnapshot | undefined): string[] {
   return snapshot ? Object.keys(snapshot.threads) : [MAIN_THREAD_ID];
+}
+
+/** The models a thread may be routed to: the spec's own candidates, else the tenant's. */
+function routingCandidateModels({
+  spec,
+  resolver,
+}: {
+  spec: AgentSpec;
+  resolver: Pick<ITurnResourceResolver, 'routingCandidateModels'>;
+}): readonly string[] {
+  const own = spec.model.type === AUTO_MODEL ? spec.model.candidate_models : [];
+  return own.length > 0 ? own : resolver.routingCandidateModels;
 }
 
 export class SessionHandle<
@@ -197,8 +221,10 @@ export class SessionHandle<
     // and rethrow — same pattern as the gateway's sessionTurnHandler, which
     // wraps getAgent/handler.init and calls gatewayStore.dispose() on failure.
     try {
-      const { orchestrator, agentThreads } = await this.assembleTurn({
+      const { orchestrator, agentThreads, mainThreadModel } = await this.assembleTurn({
         previous,
+        resuming: false,
+        userMessage: input.input,
         resolver: input.resolver,
         abortController: input.abortController,
         pendingTurnEvents: [],
@@ -256,6 +282,7 @@ export class SessionHandle<
           capability_state: thread.toSnapshot().capability_state,
         })),
         update_session_title_if_not_exist: input.update_session_title_if_not_exist ?? null,
+        main_thread_model: mainThreadModel,
       });
 
       const refreshed = await this.store.getSession({
@@ -326,6 +353,8 @@ export class SessionHandle<
       });
       const { orchestrator } = await this.assembleTurn({
         previous: turn,
+        resuming: true,
+        userMessage: undefined,
         resolver: input.resolver,
         abortController: input.abortController,
         pendingTurnEvents,
@@ -429,13 +458,22 @@ export class SessionHandle<
    */
   private async assembleTurn(input: {
     previous: TurnRecord<TTurnCustom> | undefined;
+    userMessage: UserMessage[] | undefined;
+    resuming: boolean;
     resolver: ITurnResourceResolver<TTurnCustom>;
     abortController: AbortController;
     pendingTurnEvents: TurnUserEvent[];
-  }): Promise<{ orchestrator: AgentThreadOrchestrator; agentThreads: Map<string, AgentThread> }> {
+  }): Promise<{
+    orchestrator: AgentThreadOrchestrator;
+    agentThreads: Map<string, AgentThread>;
+    mainThreadModel: ModelSnapshot | null;
+  }> {
     const tracing = input.resolver.createTracing();
     const agent = this.session.agent;
     const spec = agent.type === 'inline' ? agent.spec : await input.resolver.resolveAgentSpec({ agent_id: agent.id });
+    if (spec.model.type === AUTO_MODEL && !input.resolver.autoModelRouterAvailable) {
+      throw new AgentHarnessError('auto_model_unavailable', 'Auto mode is turned off for this tenant');
+    }
     const sandbox = await input.resolver.resolveSandbox({
       spec,
       existing: input.previous?.snapshot.sandbox_info ?? undefined,
@@ -463,6 +501,8 @@ export class SessionHandle<
 
     const agentThreads = this.buildThreads({
       previous: input.previous,
+      resuming: input.resuming,
+      userMessage: input.userMessage,
       resolver: input.resolver,
       spec,
       sandbox,
@@ -470,9 +510,16 @@ export class SessionHandle<
       definitionsByThreadId,
     });
 
+    const rootThread = agentThreads.get(MAIN_THREAD_ID);
+    if (!rootThread) {
+      throw new Error('Unreachable: missing main thread');
+    }
     const createDynamicSubAgentThread = this.makeCreateDynamicSubAgentThread({
       resolver: input.resolver,
       previous: input.previous,
+      resuming: input.resuming,
+      userMessage: input.userMessage,
+      rootThread,
       spec,
       sandbox,
       tracing,
@@ -489,9 +536,14 @@ export class SessionHandle<
       pendingTurnEvents: input.pendingTurnEvents,
       mcpServers:
         previousMcpServers !== null && previousMcpServers !== undefined ? Object.values(previousMcpServers) : [],
+      codeModeApprovalBroker: sandbox?.codeModeApprovalBroker,
     });
 
-    return { orchestrator, agentThreads };
+    const mainThreadModel: ModelSnapshot | null =
+      spec.model.type === AUTO_MODEL
+        ? null
+        : { name: spec.model.name, effort: spec.model.params?.reasoning_effort ?? null };
+    return { orchestrator, agentThreads, mainThreadModel };
   }
 
   private async resolveAgentDefinitions(input: {
@@ -506,10 +558,9 @@ export class SessionHandle<
     const definitionsByThreadId = new Map<string, ResolvedAgentDefinition>();
     await Promise.all(
       threadIds.map(async threadId => {
-        const previousThreadSnapshot = snapshots?.[threadId];
         const resolved = await input.resolver.resolveAgentDefinition({
           spec: input.spec,
-          agent_info: previousThreadSnapshot?.agent_info ?? undefined,
+          agent_info: snapshots?.[threadId]?.agent_info ?? undefined,
           previousTurn: input.previous,
           signal: input.signal,
           tracing: input.tracing,
@@ -522,6 +573,8 @@ export class SessionHandle<
 
   private buildThreads(input: {
     previous: TurnRecord<TTurnCustom> | undefined;
+    resuming: boolean;
+    userMessage: UserMessage[] | undefined;
     resolver: ITurnResourceResolver<TTurnCustom>;
     spec: AgentSpec;
     sandbox: HarnessSandbox | undefined;
@@ -539,6 +592,9 @@ export class SessionHandle<
         threadId,
         this.buildThread({
           threadId,
+          previous: input.previous,
+          resuming: input.resuming,
+          userMessage: input.userMessage,
           previousThreadSnapshot: snapshots?.[threadId],
           resolver: input.resolver,
           spec: input.spec,
@@ -553,6 +609,9 @@ export class SessionHandle<
 
   private buildThread(input: {
     threadId: string;
+    previous: TurnRecord<TTurnCustom> | undefined;
+    resuming: boolean;
+    userMessage: UserMessage[] | undefined;
     previousThreadSnapshot?: AgentThreadSnapshot | undefined;
     resolver: ITurnResourceResolver<TTurnCustom>;
     spec: AgentSpec;
@@ -562,20 +621,33 @@ export class SessionHandle<
   }): AgentThread {
     const { definition, extraCapabilities } = input.resolvedDefinition;
     const isChild = Boolean(input.previousThreadSnapshot?.parent);
+    const lastUsedModel = input.previousThreadSnapshot?.model ?? null;
     const capabilities = [
       ...builtinsFromSpec({
         spec: input.spec,
-        definition,
         isChild,
-        sandboxAvailable: Boolean(input.sandbox),
+        sandbox: input.sandbox,
         tracing: input.tracing,
         webSearchProvider: input.resolver.webSearchProvider,
+        artifactsProvider: input.resolver.artifactsProvider,
         logger: input.resolver.logger,
       }),
       ...(extraCapabilities ?? []),
     ];
     return new AgentThread({
       definition,
+      resolveModel: this.threadModelResolver({
+        resolver: input.resolver,
+        spec: input.spec,
+        previous: input.previous,
+        resuming: input.resuming,
+        userMessage: input.userMessage,
+        threadId: input.threadId,
+        // Only the main thread has no parent.
+        isRoot: !isChild,
+        subagentRequest: input.previousThreadSnapshot?.agent_info ?? undefined,
+        rootModel: input.previous?.snapshot.threads[MAIN_THREAD_ID]?.model ?? undefined,
+      }),
       threadId: input.threadId,
       title: input.previousThreadSnapshot?.agent_info?.name ?? (isChild ? input.threadId : 'main'),
       sandbox: input.sandbox,
@@ -587,6 +659,8 @@ export class SessionHandle<
       pendingMCPAuth: input.previousThreadSnapshot?.pending_mcp_auth,
       capabilities,
       capabilityState: input.previousThreadSnapshot?.capability_state ?? undefined,
+      lastUsedModel,
+      resolveLastUsedModel: this.lastUsedModelResolver({ resolver: input.resolver, spec: input.spec, lastUsedModel }),
       tracing: input.tracing,
       logger: input.resolver.logger,
     });
@@ -595,6 +669,9 @@ export class SessionHandle<
   private makeCreateDynamicSubAgentThread(input: {
     resolver: ITurnResourceResolver<TTurnCustom>;
     previous: TurnRecord<TTurnCustom> | undefined;
+    resuming: boolean;
+    userMessage: UserMessage[] | undefined;
+    rootThread: AgentThread;
     spec: AgentSpec;
     sandbox: HarnessSandbox | undefined;
     tracing: AgentTracing;
@@ -607,8 +684,6 @@ export class SessionHandle<
         signal: params.signal,
         tracing: input.tracing,
       });
-      // Model override (request.model) is resolved inside resolveAgentDefinition
-      // into modelClient — do not re-label a stale client here.
       const childDefinition: AgentDefinition = {
         ...definition,
         toolSets: params.parentDefinition.toolSets ?? definition.toolSets,
@@ -622,26 +697,123 @@ export class SessionHandle<
       const capabilities = [
         ...builtinsFromSpec({
           spec: input.spec,
-          definition: childDefinition,
           isChild: true,
-          sandboxAvailable: Boolean(input.sandbox),
+          sandbox: input.sandbox,
           tracing: input.tracing,
           webSearchProvider: input.resolver.webSearchProvider,
+          artifactsProvider: input.resolver.artifactsProvider,
           logger: input.resolver.logger,
         }),
         ...(extraCapabilities ?? []),
       ];
+      const rootModel = input.rootThread.model;
       return new AgentThread({
         definition: childDefinition,
+        resolveModel: this.threadModelResolver({
+          resolver: input.resolver,
+          spec: input.spec,
+          previous: input.previous,
+          resuming: input.resuming,
+          userMessage: input.userMessage,
+          threadId: params.threadId,
+          isRoot: false,
+          subagentRequest: params.request,
+          rootModel: rootModel === undefined ? undefined : modelSnapshotFromAgent(rootModel),
+        }),
         threadId: params.threadId,
         title: params.request.name,
         sandbox: input.sandbox,
         parent: params.parent,
         agentInfo: params.request,
         capabilities,
+        lastUsedModel: null,
+        resolveLastUsedModel: this.lastUsedModelResolver({
+          resolver: input.resolver,
+          spec: input.spec,
+          lastUsedModel: null,
+        }),
         tracing: input.tracing,
         logger: input.resolver.logger,
       });
     };
+  }
+
+  /** Returns the callback that rebuilds the model a thread last ran on, pinned: no routing. */
+  private lastUsedModelResolver(input: {
+    resolver: ITurnResourceResolver<TTurnCustom>;
+    spec: AgentSpec;
+    lastUsedModel: ModelSnapshot | null;
+  }): AgentThreadConstructorInput['resolveLastUsedModel'] {
+    const { resolver, spec, lastUsedModel } = input;
+    if (lastUsedModel === null) {
+      return null;
+    }
+    return () => resolver.resolveModel({ spec, carriedModel: lastUsedModel, routingInput: undefined });
+  }
+
+  /** Returns the callback that resolves the model this thread runs on. */
+  private threadModelResolver(input: {
+    resolver: ITurnResourceResolver<TTurnCustom>;
+    spec: AgentSpec;
+    previous: TurnRecord<TTurnCustom> | undefined;
+    resuming: boolean;
+    userMessage: UserMessage[] | undefined;
+    threadId: string;
+    isRoot: boolean;
+    /** The delegated task a subagent routes on when it is created, and the model it was asked to run on. */
+    subagentRequest: AgentInfo | undefined;
+    /** The root's model, for a subagent that is neither routed nor saved. */
+    rootModel: ModelSnapshot | undefined;
+  }): AgentThreadConstructorInput['resolveModel'] {
+    const { resolver, spec, threadId, subagentRequest } = input;
+    const previousThread = input.previous?.snapshot.threads[threadId];
+    const savedModel = previousThread?.model ?? undefined;
+    // A new auto root routes on the conversation; a resumed one keeps its saved model. A named root uses its spec.
+    if (input.isRoot) {
+      const { model: specModel } = spec;
+      const routes = specModel.type === AUTO_MODEL && !input.resuming;
+      const routingInput: RouteInput | undefined = routes
+        ? {
+            threadId: MAIN_THREAD_ID,
+            input: routingConversation(previousThread?.context ?? [], input.userMessage ?? []),
+            kind: 'conversation',
+            current: savedModel,
+            candidateModels: routingCandidateModels({ spec, resolver }),
+          }
+        : undefined;
+      const carriedModel = specModel.type === AUTO_MODEL && input.resuming ? savedModel : undefined;
+      return () => resolver.resolveModel({ spec, carriedModel, routingInput });
+    }
+    const subagentModelOverride =
+      subagentRequest?.model === undefined ? undefined : { name: subagentRequest.model, effort: null };
+    // A new subagent routes on its task, falling back to the parent's model override, then the root's model.
+    if (previousThread === undefined) {
+      if (subagentRequest === undefined) {
+        const error = new Error(
+          `Unreachable: sub-agent ${threadId} was created without input instructions (its create request is missing)`,
+        );
+        resolver.logger.error('Sub-agent was created without input instructions', {
+          thread_id: threadId,
+          reportable_error: { error, extra: { thread_id: threadId } },
+        });
+        throw error;
+      }
+      // The classifier requires the name and input to classify the task.
+      const routingInput: RouteInput = {
+        threadId,
+        input: `Name: ${subagentRequest.name}\n\nTask:\n${subagentRequest.input}`,
+        kind: 'task',
+        candidateModels: routingCandidateModels({ spec, resolver }),
+      };
+      return () =>
+        resolver.resolveModel({ spec, carriedModel: subagentModelOverride ?? input.rootModel, routingInput });
+    }
+    // A subagent that already ran does not route again: saved model, then the parent's override, then the root's model.
+    return () =>
+      resolver.resolveModel({
+        spec,
+        carriedModel: savedModel ?? subagentModelOverride ?? input.rootModel,
+        routingInput: undefined,
+      });
   }
 }

@@ -5,6 +5,7 @@ import {
   ThemeProvider,
   TrueForgeUI,
   useTheme,
+  type AgentBuilderCapabilitiesResponse,
   type AnalyticsConfig,
   type SlotOverrides,
   type ThemeConfig,
@@ -32,16 +33,27 @@ import { withSentryRootSpan } from './sentryFetch';
 const POSTHOG_API_KEY = import.meta.env.VITE_POSTHOG_API_KEY;
 const POSTHOG_HOST = import.meta.env.VITE_POSTHOG_HOST ?? 'https://us.i.posthog.com';
 const SENTRY_DSN = import.meta.env.VITE_SENTRY_DSN;
-
 if (SENTRY_DSN) {
   Sentry.init({
     dsn: SENTRY_DSN,
+    // Alert rules route on these tags, so priority can be retuned in Sentry without a release.
+    initialScope: { tags: { service: 'trueforge-ui', priority: 'p1' } },
     integrations: [
       Sentry.browserTracingIntegration({ instrumentPageLoad: false, instrumentNavigation: false, enableInp: false }),
     ],
     tracesSampleRate: 1.0,
     tracePropagationTargets: [window.location.origin],
   });
+}
+
+// Query strings carry typed searches and deeper path segments carry file paths, so keep only the route prefix.
+function redactRequestUrl(name: string): string | null {
+  try {
+    const url = new URL(name, window.location.origin);
+    return `${url.origin}${url.pathname.split('/').slice(0, 5).join('/')}`;
+  } catch {
+    return null;
+  }
 }
 
 function initAnalytics(): void {
@@ -52,7 +64,24 @@ function initAnalytics(): void {
     api_host: POSTHOG_HOST,
     autocapture: false,
     capture_pageview: false,
-    disable_session_recording: true,
+    // Network timings are only attached to session recordings, so recording is on for them. Whether a
+    // session is recorded (and the sample rate) is governed by the PostHog project's replay settings.
+    capture_performance: { web_vitals: true, network_timing: true },
+    session_recording: {
+      // Chat content is sensitive: record layout and timings, never text or input values.
+      maskAllInputs: true,
+      maskTextSelector: '*',
+      // Masking skips attributes, so block elements carrying content there (tool output, HTML previews,
+      // data-URI images, titles/file names).
+      blockSelector: '[data-content], iframe, img, [title], [alt], [aria-label], [download], [href]',
+      // Unset values inherit the PostHog project's payload capture; keep network capture to timings only.
+      recordHeaders: false,
+      recordBody: false,
+      maskCapturedNetworkRequestFn: request => {
+        const name = redactRequestUrl(request.name);
+        return name === null ? null : { ...request, name };
+      },
+    },
   });
 }
 
@@ -64,7 +93,7 @@ const authAwareFetch = SENTRY_DSN ? withSentryRootSpan(createAuthAwareFetch()) :
 const bootClient = createTrueForgeClient({ baseUrl: API_BASE_URL, fetch: authAwareFetch });
 const routerBasename = uiRouterBasename();
 
-/** Host brand: primary CTA fill is a gradient (see `index.css`); keep solid token for accents. */
+/** Host brand: solid indigo-500 in light; gradient fill in dark (see `index.css`). */
 const appTheme: ThemeConfig = {
   className: 'harness-primary-gradient',
   tokens: {
@@ -93,7 +122,11 @@ function Loader() {
 type BootState =
   | { status: 'loading' }
   | { status: 'error'; message: string }
-  | { status: 'ready'; defaultAgentSpec: HarnessAgentSpec; openSettings: boolean };
+  | {
+      status: 'ready';
+      defaultAgentSpec: HarnessAgentSpec;
+      capabilities: AgentBuilderCapabilitiesResponse['data'];
+    };
 
 export function App() {
   const authError = parseAuthErrorReason(window.location.search);
@@ -148,11 +181,12 @@ export function App() {
         const first = models[0];
         const sandboxConfig = { sandbox: { enabled: capabilities.sandbox.enabled } };
         if (first === undefined) {
+          // The shell's onboarding flow connects the first model; the draft picks it up afterwards.
           setBoot({
             status: 'ready',
-            openSettings: capabilities.settings.modelProviders.enabled,
+            capabilities,
             defaultAgentSpec: {
-              model: { name: '' },
+              model: { type: 'fixed', name: '' },
               config: sandboxConfig,
             },
           });
@@ -161,9 +195,10 @@ export function App() {
         const defaultReasoningEffort = resolveReasoningEffort(first.properties.reasoningEfforts, undefined);
         setBoot({
           status: 'ready',
-          openSettings: false,
+          capabilities,
           defaultAgentSpec: {
             model: {
+              type: 'fixed',
               name: first.name,
               ...(defaultReasoningEffort ? { params: { reasoningEffort: defaultReasoningEffort } } : {}),
             },
@@ -258,6 +293,7 @@ export function App() {
           type: 'trueforge',
           baseUrl: API_BASE_URL,
           fetch: authAwareFetch,
+          capabilities: boot.capabilities,
         }}
         layout="sidebar"
         withRouter
@@ -266,7 +302,6 @@ export function App() {
           mode: 'AgentLibraryWithComposer',
           defaultAgentSpec: boot.defaultAgentSpec,
         }}
-        initialSettingsOpen={boot.openSettings}
         currentUser={{ subjectId: session.subjectId, displayName: session.displayName }}
         overrides={overrides}
         theme={appTheme}

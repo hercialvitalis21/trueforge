@@ -1,5 +1,254 @@
 # @truefoundry/trueforge-core
 
+## 0.190.0
+
+### Patch Changes
+
+- fd02f31: Add access-control store reads and writes for role grants and `getOwnedIds` on the artifact store. `POST /api/internal/list-permissions` now takes `resources` and returns one `{ type, permissions }` per type, adds `artifact` resources (`READ`, `WRITE`, `MANAGE`), and resolves access shared through role grants, including artifact grants to the caller's teams and virtual account. Sessions report `USE` to their owner and to anyone they are shared with. Add `GET /api/v1/role-assignments` to list who holds a role on an artifact, and `POST /api/v1/role-assignments` to grant and revoke artifact roles; granting a role to the artifact creator is rejected. Artifact get, files, update and listing (API and agent tools) honour granted roles, so editors' agents can push versions to shared artifacts; artifacts the caller cannot read return 404 / "Artifact not found".
+- 5ee1b1d: Add `config.artifacts.enabled` to the agent spec (default `false`, requires the sandbox); when on, the agent gets `push_artifact`, `pull_artifact` and `list_artifacts`. Capabilities report artifacts as `disabled` when the feature flag is on but no sandbox is available.
+- 563706b: Show calls made by a Code Mode script one level below the sandbox card that ran them, and add metrics for Code Mode approval wait time, pending approvals, refused calls, and dispatch failures.
+- 048903e: Retry the Code Mode NATS connect for about 16 seconds (15 attempts, 1s apart, 3s per attempt) instead of 3 attempts over 0.75s. A sandbox that just started or resumed serves exec before its NATS listener is up, and the preview proxy answers 502 until then, which made Code Mode fail the turn with "NATS bridge setup failed".
+- d5bdd12: Tool calls made from inside a Code Mode script now ask for approval instead of being refused. A gated
+  call parks the script, raises an approval card naming the sandbox run that made it, and resumes with
+  the user's answer. The decision is made only on the host: the sandbox MCP client no longer runs its
+  own destructive-tool check, and the new `CODE_MODE_APPROVALS_ENABLED` flag (default off) turns the
+  wait on. The Sandbox owns the approval broker and enable flag; the orchestrator drains, settles, and
+  cancels through that shared reference.
+
+  A refused call is an answer rather than a failure, so `call_tool` returns a `ToolCallDenied` instead
+  of raising: its `cause` separates a person's "no" from a wait that timed out, and a tool that ran and
+  genuinely broke still raises. The card counts down to the deadline so it is clear how long is left to
+  answer, and reads as expired once it passes. Approving a tool for the session also clears any other
+  calls already waiting on that tool. `tool.approval_required` gained `sandbox_source_tool_call_id` and
+  `expires_at`, and its `tool_calls` may now carry a whole tool call rather than a reference, since no
+  model message names a harness-minted call.
+
+  A gated call waits `CODE_MODE_APPROVAL_TIMEOUT_MS` (default 1 minute) for an answer. The sandbox run
+  waiting on it now outlives the whole wait, covering the decision window and the MCP call an allow
+  replays, so it is no longer killed before the answer lands; an operator who configured a longer
+  `exec_timeout_ms` keeps it. The default `exec_timeout_ms` is also raised from 1 minute to 2 minutes.
+
+- dff0eec: When Auto routing switches a thread to a model whose context window cannot hold the conversation, the context is now compacted on the previous model before the switch, instead of failing the summary call on the smaller model.
+- 024d5f4: Handle Daytona sandbox states explicitly when resuming: call `recover()` only for recoverable `error` sandboxes, delete and throw `SandboxNotAvailableError` for unrecoverable `error` and `destroying`/`destroyed` sandboxes so callers recreate them, wait via `waitUntilStarted()` for in-progress starts, call `start()` for `stopped`/`paused`/`archived` sandboxes, and fail fast on `build_failed` and other non-resumable states.
+- c67b6e4: Emit resolved MCP tool info for deferred `call_tool` invocations on their finish stream delta and persist the resolved tool info on the final `model.message` event.
+- 899fc38: A tool approved for the session, or for a number of minutes, now keeps that approval across later turns. When an MCP server first connected while running a tool, it recorded that connection without the tool's stored approval policies, which erased them from the session and made the next turn ask for approval again. This hit servers reached through deferred tool loading, where the tools are discovered on demand rather than preloaded.
+- 53e8b53: Security: refresh body-parser, cross-spawn, follow-redirects, node-forge and tar in the lockfile (pnpm up) and bump the direct ws dependency, fixing Critical/High advisories in the server image.
+- e126450: Auto model routing keeps only the offered categories, with scores between 0 and 1, from a decision model's response before recording it in session events.
+- 3368627: `pull_artifact` now writes to one sandbox directory per artifact, replacing the previous pull only after every file downloads, and is limited to 10 pulls per turn.
+- c6d548d: Clarify in the `push_artifact` tool description that it must be called only after sandbox file creation or modification completes, never in parallel.
+- 3e208c4: Start the 0.190.0 release candidate line.
+- 1105244: Move model request options and outbound header building out of the LLM client files so LLM and decision models share one owner.
+- abdb45c: `server_name` on built-in tool info is optional, so tool calls saved before it was added still validate. New tool calls always include it.
+- 6cc7e81: Built-in tool calls now always include the name of the server that provides them.
+- a0d68aa: Tool info accepts `trueforge-system` as an alias of `truefoundry-system` for built-in tools. The server continues emitting `truefoundry-system`, and the UI runtime treats both as the same type.
+- f368cf0: Add the `update_artifact` tool to rename an artifact, returning it like the update artifact API. `push_artifact` now takes a file or directory `path` (`entry_point` is optional for a single file) and no longer returns a URL. The artifacts instructions tell the Agent to pull earlier work before editing it and to push files only when the user asks to save, keep, share, publish or export them, or to change an artifact, in any words (the user need not say "artifact"); a rename renames both the artifact and the file it names. A push path containing a symlink is rejected.
+- c5ed857: MCP tools/list pagination now fails once a listing exceeds aggregate page, item, or byte caps instead of walking fresh cursors indefinitely. The byte cap counts each full response, including fields such as `_meta` that the harness does not keep.
+
+## 0.190.0-rc.1
+
+### Patch Changes
+
+- fd02f31: Add access-control store reads and writes for role grants and `getOwnedIds` on the artifact store. `POST /api/internal/list-permissions` now takes `resources` and returns one `{ type, permissions }` per type, adds `artifact` resources (`READ`, `WRITE`, `MANAGE`), and resolves access shared through role grants, including artifact grants to the caller's teams and virtual account. Sessions report `USE` to their owner and to anyone they are shared with. Add `GET /api/v1/role-assignments` to list who holds a role on an artifact, and `POST /api/v1/role-assignments` to grant and revoke artifact roles; granting a role to the artifact creator is rejected. Artifact get, files, update and listing (API and agent tools) honour granted roles, so editors' agents can push versions to shared artifacts; artifacts the caller cannot read return 404 / "Artifact not found".
+- 5ee1b1d: Add `config.artifacts.enabled` to the agent spec (default `false`, requires the sandbox); when on, the agent gets `push_artifact`, `pull_artifact` and `list_artifacts`. Capabilities report artifacts as `disabled` when the feature flag is on but no sandbox is available.
+- 563706b: Show calls made by a Code Mode script one level below the sandbox card that ran them, and add metrics for Code Mode approval wait time, pending approvals, refused calls, and dispatch failures.
+- 048903e: Retry the Code Mode NATS connect for about 16 seconds (15 attempts, 1s apart, 3s per attempt) instead of 3 attempts over 0.75s. A sandbox that just started or resumed serves exec before its NATS listener is up, and the preview proxy answers 502 until then, which made Code Mode fail the turn with "NATS bridge setup failed".
+- d5bdd12: Tool calls made from inside a Code Mode script now ask for approval instead of being refused. A gated
+  call parks the script, raises an approval card naming the sandbox run that made it, and resumes with
+  the user's answer. The decision is made only on the host: the sandbox MCP client no longer runs its
+  own destructive-tool check, and the new `CODE_MODE_APPROVALS_ENABLED` flag (default off) turns the
+  wait on. The Sandbox owns the approval broker and enable flag; the orchestrator drains, settles, and
+  cancels through that shared reference.
+
+  A refused call is an answer rather than a failure, so `call_tool` returns a `ToolCallDenied` instead
+  of raising: its `cause` separates a person's "no" from a wait that timed out, and a tool that ran and
+  genuinely broke still raises. The card counts down to the deadline so it is clear how long is left to
+  answer, and reads as expired once it passes. Approving a tool for the session also clears any other
+  calls already waiting on that tool. `tool.approval_required` gained `sandbox_source_tool_call_id` and
+  `expires_at`, and its `tool_calls` may now carry a whole tool call rather than a reference, since no
+  model message names a harness-minted call.
+
+  A gated call waits `CODE_MODE_APPROVAL_TIMEOUT_MS` (default 1 minute) for an answer. The sandbox run
+  waiting on it now outlives the whole wait, covering the decision window and the MCP call an allow
+  replays, so it is no longer killed before the answer lands; an operator who configured a longer
+  `exec_timeout_ms` keeps it. The default `exec_timeout_ms` is also raised from 1 minute to 2 minutes.
+
+- dff0eec: When Auto routing switches a thread to a model whose context window cannot hold the conversation, the context is now compacted on the previous model before the switch, instead of failing the summary call on the smaller model.
+- 024d5f4: Handle Daytona sandbox states explicitly when resuming: call `recover()` only for recoverable `error` sandboxes, delete and throw `SandboxNotAvailableError` for unrecoverable `error` and `destroying`/`destroyed` sandboxes so callers recreate them, wait via `waitUntilStarted()` for in-progress starts, call `start()` for `stopped`/`paused`/`archived` sandboxes, and fail fast on `build_failed` and other non-resumable states.
+- c67b6e4: Emit resolved MCP tool info for deferred `call_tool` invocations on their finish stream delta and persist the resolved tool info on the final `model.message` event.
+- 899fc38: A tool approved for the session, or for a number of minutes, now keeps that approval across later turns. When an MCP server first connected while running a tool, it recorded that connection without the tool's stored approval policies, which erased them from the session and made the next turn ask for approval again. This hit servers reached through deferred tool loading, where the tools are discovered on demand rather than preloaded.
+- 53e8b53: Security: refresh body-parser, cross-spawn, follow-redirects, node-forge and tar in the lockfile (pnpm up) and bump the direct ws dependency, fixing Critical/High advisories in the server image.
+- e126450: Auto model routing keeps only the offered categories, with scores between 0 and 1, from a decision model's response before recording it in session events.
+- 3368627: `pull_artifact` now writes to one sandbox directory per artifact, replacing the previous pull only after every file downloads, and is limited to 10 pulls per turn.
+- c6d548d: Clarify in the `push_artifact` tool description that it must be called only after sandbox file creation or modification completes, never in parallel.
+- Start the 0.190.0 release candidate line.
+- 1105244: Move model request options and outbound header building out of the LLM client files so LLM and decision models share one owner.
+- abdb45c: `server_name` on built-in tool info is optional, so tool calls saved before it was added still validate. New tool calls always include it.
+- 6cc7e81: Built-in tool calls now always include the name of the server that provides them.
+- a0d68aa: Tool info accepts `trueforge-system` as an alias of `truefoundry-system` for built-in tools. The server continues emitting `truefoundry-system`, and the UI runtime treats both as the same type.
+- f368cf0: Add the `update_artifact` tool to rename an artifact, returning it like the update artifact API. `push_artifact` now takes a file or directory `path` (`entry_point` is optional for a single file) and no longer returns a URL. The artifacts instructions tell the Agent to pull earlier work before editing it and to push files only when the user asks to save, keep, share, publish or export them, or to change an artifact, in any words (the user need not say "artifact"); a rename renames both the artifact and the file it names. A push path containing a symlink is rejected.
+- c5ed857: MCP tools/list pagination now fails once a listing exceeds aggregate page, item, or byte caps instead of walking fresh cursors indefinitely. The byte cap counts each full response, including fields such as `_meta` that the harness does not keep.
+
+## 0.189.0
+
+### Patch Changes
+
+- 2e60e78: `push_artifact` records whether an artifact version is a directory (`is_dir`) in its files metadata.
+- 65fd8c1: Attach up to 10 existing artifacts to a turn with an `artifact` content part that carries only `artifact_id`. The server checks access and stores the artifact's name; the agent pulls the files with `pull_artifact`.
+- dde5601: Auto mode moves the root thread to a lower category only when the decision model is confident. Routing prompts are configurable through `TRUEFOUNDRY_MODEL_ROUTING`.
+- c2bc46b: Add `GET /api/v1/artifacts/{artifact_id}`, which returns the artifact, and `GET /api/v1/artifacts/{artifact_id}/files?path=`, which lists one directory of the latest version with `path`, `is_dir`, `s3_url` (short-lived download URL), `size_bytes` and `last_modified` (the last two null for directories). The list, session list, get and update artifact APIs now all return the same `Artifact` with `files_metadata` (`is_dir`, `size_bytes`, `entry_point`) from the latest version; the update API no longer returns `UpdatedArtifact`. Artifacts now store their latest version's files metadata (replacing `latest_entry_point`, backfilled by a migration), and `is_dir` defaults to false when missing. `S3_CONFIG` credentials now also need `s3:GetObject`.
+- 7b47961: Add the `list_artifacts` tool: lists artifacts the Agent can pull, most recently updated first, one page at a time, with their files metadata.
+- 948405d: Approving a tool for 10 minutes, or for the session, now records a user.tool_approval for each call already waiting. Later calls allowed by that policy do not record another one.
+- d73e56e: Add the `pull_artifact` tool: downloads the latest files of an artifact into the sandbox from S3 with presigned URLs passed only through the exec env, into a fresh `artifacts/downloads/{artifact_id}/{pull_id}` directory.
+- aa8caec: Add the `push_artifact` tool (per-tenant `ARTIFACTS` setting; needs `S3_CONFIG`, non-standalone only): checks a sandbox directory against the limits, uploads it to S3 from the sandbox with presigned URLs, verifies it and records a new artifact version.
+- c8c0e54: Add the `push_artifact` tool (per-tenant `ARTIFACTS` setting; needs `S3_CONFIG`, non-standalone only): checks a sandbox directory against the limits, uploads it to S3 from the sandbox with presigned URLs, verifies it and records a new artifact version.
+- 7bd6886: Start the 0.189.0 release candidate line.
+- d3aff18: Auto routing clusters cover more models (16 to 47) and place them consistently. Each pair of model and effort is in one category, models of a family are listed alike, premium models only serve the categories their price fits, and Sonnet is no longer offered `frontier`. Opus 4.x, GPT-5.x, `gpt-6-sol` and older Sonnet and Gemini Flash models now route.
+  Auto needs at least 3 candidate models instead of 4, for saved agents (`model.candidate_models`) and for the tenant's Auto settings (`auto_model_routing.candidate_models`).
+- de6dbd4: Auto routing failures are now reported to Sentry: a root thread where routing picked no model, a failed decision-model call, a sub-agent that falls back to the root's model (as a warning), and a resumed auto thread with no saved model.
+- 32eba14: Record the decision model's chosen tier, confidence, and tier probabilities on `thread.switch_model` when routing chooses a model, so a switch can be debugged from the event itself. The New Chat Auto control's hover hint now shows only the last-used model name.
+- 9dc078a: Tag gateway model calls with `tfg.model_type` (`auto` or `fixed`), the same values as the agent spec's `model.type`. Routing ownership is `autoRouted`.
+
+  Store request and response bodies for global model calls only when `TRUEFOUNDRY_GLOBAL_MODEL_LOGGING_ENABLED` is true.
+
+- e88faf3: Model call metadata carries `tfg.usage_reason` (`session`, `compaction` or `auto_selection`) alongside `tfg.thread_id`; when `metadata` is set it must include both. Replaces the `tfg.compaction` tag. The auto-routing classifier call now keeps `tfg.model_type`, which the decision-call wrapper used to drop.
+
+## 0.189.0-rc.1
+
+### Patch Changes
+
+- 2e60e78: `push_artifact` records whether an artifact version is a directory (`is_dir`) in its files metadata.
+- 65fd8c1: Attach up to 10 existing artifacts to a turn with an `artifact` content part that carries only `artifact_id`. The server checks access and stores the artifact's name; the agent pulls the files with `pull_artifact`.
+- dde5601: Auto mode moves the root thread to a lower category only when the decision model is confident. Routing prompts are configurable through `TRUEFOUNDRY_MODEL_ROUTING`.
+- c2bc46b: Add `GET /api/v1/artifacts/{artifact_id}`, which returns the artifact, and `GET /api/v1/artifacts/{artifact_id}/files?path=`, which lists one directory of the latest version with `path`, `is_dir`, `s3_url` (short-lived download URL), `size_bytes` and `last_modified` (the last two null for directories). The list, session list, get and update artifact APIs now all return the same `Artifact` with `files_metadata` (`is_dir`, `size_bytes`, `entry_point`) from the latest version; the update API no longer returns `UpdatedArtifact`. Artifacts now store their latest version's files metadata (replacing `latest_entry_point`, backfilled by a migration), and `is_dir` defaults to false when missing. `S3_CONFIG` credentials now also need `s3:GetObject`.
+- 7b47961: Add the `list_artifacts` tool: lists artifacts the Agent can pull, most recently updated first, one page at a time, with their files metadata.
+- 948405d: Approving a tool for 10 minutes, or for the session, now records a user.tool_approval for each call already waiting. Later calls allowed by that policy do not record another one.
+- d73e56e: Add the `pull_artifact` tool: downloads the latest files of an artifact into the sandbox from S3 with presigned URLs passed only through the exec env, into a fresh `artifacts/downloads/{artifact_id}/{pull_id}` directory.
+- aa8caec: Add the `push_artifact` tool (per-tenant `ARTIFACTS` setting; needs `S3_CONFIG`, non-standalone only): checks a sandbox directory against the limits, uploads it to S3 from the sandbox with presigned URLs, verifies it and records a new artifact version.
+- c8c0e54: Add the `push_artifact` tool (per-tenant `ARTIFACTS` setting; needs `S3_CONFIG`, non-standalone only): checks a sandbox directory against the limits, uploads it to S3 from the sandbox with presigned URLs, verifies it and records a new artifact version.
+- Start the 0.189.0 release candidate line.
+- d3aff18: Auto routing clusters cover more models (16 to 47) and place them consistently. Each pair of model and effort is in one category, models of a family are listed alike, premium models only serve the categories their price fits, and Sonnet is no longer offered `frontier`. Opus 4.x, GPT-5.x, `gpt-6-sol` and older Sonnet and Gemini Flash models now route.
+  Auto needs at least 3 candidate models instead of 4, for saved agents (`model.candidate_models`) and for the tenant's Auto settings (`auto_model_routing.candidate_models`).
+- de6dbd4: Auto routing failures are now reported to Sentry: a root thread where routing picked no model, a failed decision-model call, a sub-agent that falls back to the root's model (as a warning), and a resumed auto thread with no saved model.
+- 32eba14: Record the decision model's chosen tier, confidence, and tier probabilities on `thread.switch_model` when routing chooses a model, so a switch can be debugged from the event itself. The New Chat Auto control's hover hint now shows only the last-used model name.
+- 9dc078a: Tag gateway model calls with `tfg.model_type` (`auto` or `fixed`), the same values as the agent spec's `model.type`. Routing ownership is `autoRouted`.
+
+  Store request and response bodies for global model calls only when `TRUEFOUNDRY_GLOBAL_MODEL_LOGGING_ENABLED` is true.
+
+- e88faf3: Model call metadata carries `tfg.usage_reason` (`session`, `compaction` or `auto_selection`) alongside `tfg.thread_id`; when `metadata` is set it must include both. Replaces the `tfg.compaction` tag. The auto-routing classifier call now keeps `tfg.model_type`, which the decision-call wrapper used to drop.
+
+## 0.187.0
+
+### Patch Changes
+
+- bf0fa02: The agent spec `model` is now `{ type: "fixed", name, params? }` or `{ type: "auto", candidate_models }` (4 to 10 models).
+  A migration rewrites saved agents and inline sessions. Requests without `type` still work.
+- c7cf075: Admins can choose which models Auto may route to (`auto_model_routing.candidate_models`: 4 to 10 `account/model` names; empty until chosen, which leaves Auto unavailable, and can't be cleared once set).
+- ff00eb2: Add a tenant switch for auto model routing, on by default, on the Models settings page. Turning it off turns off model routing for the tenant: `auto` specs are rejected and subagents run on their parent's model. `GET /api/v1/capabilities` now returns `auto: { status, reason? }` where `status` is `not_configured`, `disabled`, or `enabled`, replacing `auto.enabled`. The configuration manifest adds `auto_model_routing: { enabled }`.
+- 57779a6: `GET /api/v1/capabilities` reports `auto.enabled`: model routing is on for the tenant and the user has a model in every routing cluster. The new-chat model picker offers Auto, which is only selectable when that capability is enabled. Core adds `canRouteEveryCategory`.
+- 8d93e1c: Close remote MCP connections when a turn ends, so an SSE session does not stay open until its GET times out.
+- 8487786: When Code Mode has user MCP servers, register the deferred meta tools (including system toolSets) so `get_tool_output_schema` can resolve result shapes for `preload: true` tools. A sandbox alone with only builtins does not add them.
+- 4b8a354: Make the per-turn sub-agent concurrency limit configurable with `MAX_PARALLEL_SUB_AGENTS`, defaulting to 10.
+- 485a1de: On Daytona, immediately recover sandboxes that are in a recoverable error state instead of only calling start().
+- 18b5718: Built-in TrueForge MCP tools no longer require approval. Session approval policies do not target system tool sets yet, so write and destructive tools from this server run without pausing.
+- 0a7ae41: Report cache write tokens for gateway models. The OpenAI-compatible adapter drops the cache write count, so sessions showed cache reads with no writes; the count is now recovered from the raw usage payload.
+- fe41f24: Replace the AI SDK's "Response stream ended without a finish reason" wording when a provider closes
+  the model stream mid-answer. The turn now fails with "Response interrupted: the model provider
+  closed the stream before the response finished. Retry the request.", which describes what actually
+  happened instead of reading like a harness bug.
+- a83cfd8: `GET /api/v1/models` now reports `properties.auto_routing` for each model: whether the model supports Auto routing, then the categories it serves and whether it is in the Auto candidate list, or why it is unsupported. It also always returns `canonical_model`, `null` when unknown. The read shape is the new `ResolvedModelProperties`; `ModelProperties` is unchanged.
+- 28b3711: The MCP headers resolver's 401 hook is `onUnauthorized` and returns consent. Omitting the hook fails the 401. An `x-tfg-mcp-headers` entry whose `Authorization` is spelled in any casing still skips DCR.
+- fe199af: Tag every model call with `tfg.thread_id` in TrueFoundry gateway metadata, including context-compaction calls, so gateway traces can be grouped by thread.
+- 62aae0c: Start the 0.187.0 release candidate line.
+- 41ffa49: Rename the model routing categories `direct`, `fixed_steps` and `adaptive` to `basic`, `standard` and `advanced`. Each category description now stands on its own, without referring to another category. `TRUEFOUNDRY_MODEL_ROUTING` `categories` takes the new keys.
+- 80803da: Revert the internal `POST /api/internal/sessions/{session_id}/turns` endpoint and the `service` session source arm. Keep `getSessionById` for service-key assume-user turn flows.
+- f8ad5f0: Route the root thread when the spec model is `auto`. The spec is accepted only when model routing is on for the tenant, and it cannot carry model params. The root runs on the cheapest model and effort in the chosen cluster. If routing cannot choose one, the turn fails. A rebuilt turn resumes on the saved model and effort.
+- 8e000d0: Route an auto root thread to a new `frontier` model cluster. Subagents are never offered it, and `RouteInput` now takes the `categories` the classifier may choose from. GPT-6.1 Sol and Sonnet 5.5 at `max` move from `adaptive` to `frontier`. The `fixed_steps` and `adaptive` descriptions are sharpened. `TRUEFOUNDRY_MODEL_ROUTING.categories` takes an optional `frontier`.
+- 50ae5e0: Auto mode routes the root thread on the last few exchanges and their topic, not only the latest user message, and the `basic` category describes the conversation's work rather than a single request. A simple follow-up on a hard topic no longer drops the conversation to a lower category; it moves lower when simpler requests repeat, or when a new topic starts.
+- 9421cfb: Select each thread's model in the orchestrator, before the thread's first model call, instead of when the thread is built: a new turn's main thread is routed on the conversation and each new subagent on its delegated task. When model routing chooses a model, a new `thread.switch_model` event records it with `model.name` and `model.params.reasoning_effort`, and the model is saved with the thread. Any other model is neither recorded nor saved: a thread resumes on its saved routed model, or else on the model its spec or subagent request names, and rebuilds never route an existing thread. `thread.created` no longer carries a model. An unknown model or a failed Auto routing now ends the turn with an error instead of returning 422. `AgentThreadOrchestrator` takes a required `resolveModel` input; `ITurnResourceResolver.resolveModel` routes subagents, falls back to an Auto root's model and reports how the model was chosen, and `routeModel` is replaced by `autoModelRouterAvailable`. `ISessionStore.createTurn` no longer takes `main_thread_model`, and the new `patchThreadModel` saves a thread's model once chosen.
+- e4fd3d4: Backfill missing `config.sandbox.environment_name` on saved agents and inline session specs that have sandbox enabled, pinning each to the tenant default environment (or `trueforge-sandbox-env` when no default is set). Docs now require the field when sandbox is enabled instead of documenting omit-as-default.
+- cb4eff6: Add subagent model routing, off by default and enabled per tenant with `TRUEFOUNDRY_MODEL_ROUTING` in TrueFoundry mode. A classifier picks the task's cluster of model and effort pairs, and the subagent runs on the cheapest pair the caller has. Core adds the routing module (`createModelRouter`, which classifies with any `IDecisionModel`), `IDecisionModel` and `OpenAIDecisionModel`.
+- 1cd3fdd: Record the decision model's chosen tier, confidence, and tier probabilities on `thread.switch_model` when routing chooses a model, so a switch can be debugged from the event itself. The New Chat Auto control's hover hint now shows only the last-used model name.
+- 4f26e1f: Record a fixed model spec's model on the main thread in the createTurn insert, and emit `thread.switch_model` only when routing picks a different model or effort.
+- c12c126: Built-in capabilities read the thread's model on each call instead of capturing it when built, and `ITurnResourceResolver` resolves a thread's model through a separate `resolveModel`; `resolveAgentDefinition` no longer takes or returns a model.
+- 8732a95: Persist the model each subagent runs on, including the effort returned with it, so a rebuilt subagent resumes on both. A subagent on a different model from its parent runs on that model's own defaults instead of the parent's params. `AgentDefinition` no longer carries the model; it's a separate `AgentModel`.
+- 5f25401: Built-in TrueForge MCP write and destructive tools require approval again, and "approve for this session" and timed approvals now work for them and carry over to later turns. `IToolSet` gains a required `supportsApprovals` flag, and approval policies apply to any tool set (system or user) where it is true. `AgentThread.getUserToolSets()` is replaced by `getToolSets()`.
+
+  - The built-in TrueForge MCP now tells the agent it can attach configured MCP servers and skills to the current chat. After attaching one, the agent asks the user to send another message, because the new tools are available from the next message.
+  - TrueForge MCP internal API tool calls use the process mTLS fetch and the caller's credential directly, instead of the Fern SDK passthrough client.
+
+- bf57ece: The built-in TrueForge MCP now uses the same id and name, `trueforge:mcp`, and labels its tools as `truefoundry-system` instead of `mcp`.
+- 5e8183a: Replay Claude reasoning signatures for OpenAI-compatible providers (`truefoundry`, `custom`, `fireworks`, `zai`, `together`) so turns keep their plan across tool calls instead of looping to the iteration limit
+- b0ce6ec: Bump high/critical dependency advisories where possible (node-forge, follow-redirects, body-parser, js-yaml, brace-expansion, source-map-js, launch-editor) and upgrade Jest to 30.
+- 3050b24: `x-tfg-mcp-headers` passes per-MCP-server headers. Open-source mode merges a server's entry over its registered headers, and an entry `Authorization` skips DCR. TrueFoundry mode sends the entry (flat, or a nested virtual MCP map) as `x-tfy-mcp-headers` and no longer calls authorize before connecting. On a 401: open-source fails when the entry carried `Authorization`, otherwise a DCR server restarts consent; TrueFoundry fails whenever the server had an entry, otherwise asks authorize for a consent URL and fails with 422 when authorize returns none or reports no consent is needed.
+
+## 0.187.0-rc.2
+
+### Patch Changes
+
+- 1cd3fdd: Record the decision model's chosen tier, confidence, and tier probabilities on `thread.switch_model` when routing chooses a model, so a switch can be debugged from the event itself. The New Chat Auto control's hover hint now shows only the last-used model name.
+
+## 0.187.0-rc.1
+
+### Patch Changes
+
+- bf0fa02: The agent spec `model` is now `{ type: "fixed", name, params? }` or `{ type: "auto", candidate_models }` (4 to 10 models).
+  A migration rewrites saved agents and inline sessions. Requests without `type` still work.
+- c7cf075: Admins can choose which models Auto may route to (`auto_model_routing.candidate_models`: 4 to 10 `account/model` names; empty until chosen, which leaves Auto unavailable, and can't be cleared once set).
+- ff00eb2: Add a tenant switch for auto model routing, on by default, on the Models settings page. Turning it off turns off model routing for the tenant: `auto` specs are rejected and subagents run on their parent's model. `GET /api/v1/capabilities` now returns `auto: { status, reason? }` where `status` is `not_configured`, `disabled`, or `enabled`, replacing `auto.enabled`. The configuration manifest adds `auto_model_routing: { enabled }`.
+- 57779a6: `GET /api/v1/capabilities` reports `auto.enabled`: model routing is on for the tenant and the user has a model in every routing cluster. The new-chat model picker offers Auto, which is only selectable when that capability is enabled. Core adds `canRouteEveryCategory`.
+- 8d93e1c: Close remote MCP connections when a turn ends, so an SSE session does not stay open until its GET times out.
+- 8487786: When Code Mode has user MCP servers, register the deferred meta tools (including system toolSets) so `get_tool_output_schema` can resolve result shapes for `preload: true` tools. A sandbox alone with only builtins does not add them.
+- 4b8a354: Make the per-turn sub-agent concurrency limit configurable with `MAX_PARALLEL_SUB_AGENTS`, defaulting to 10.
+- 485a1de: On Daytona, immediately recover sandboxes that are in a recoverable error state instead of only calling start().
+- 18b5718: Built-in TrueForge MCP tools no longer require approval. Session approval policies do not target system tool sets yet, so write and destructive tools from this server run without pausing.
+- 0a7ae41: Report cache write tokens for gateway models. The OpenAI-compatible adapter drops the cache write count, so sessions showed cache reads with no writes; the count is now recovered from the raw usage payload.
+- fe41f24: Replace the AI SDK's "Response stream ended without a finish reason" wording when a provider closes
+  the model stream mid-answer. The turn now fails with "Response interrupted: the model provider
+  closed the stream before the response finished. Retry the request.", which describes what actually
+  happened instead of reading like a harness bug.
+- a83cfd8: `GET /api/v1/models` now reports `properties.auto_routing` for each model: whether the model supports Auto routing, then the categories it serves and whether it is in the Auto candidate list, or why it is unsupported. It also always returns `canonical_model`, `null` when unknown. The read shape is the new `ResolvedModelProperties`; `ModelProperties` is unchanged.
+- 28b3711: The MCP headers resolver's 401 hook is `onUnauthorized` and returns consent. Omitting the hook fails the 401. An `x-tfg-mcp-headers` entry whose `Authorization` is spelled in any casing still skips DCR.
+- fe199af: Tag every model call with `tfg.thread_id` in TrueFoundry gateway metadata, including context-compaction calls, so gateway traces can be grouped by thread.
+- Start the 0.187.0 release candidate line.
+- 41ffa49: Rename the model routing categories `direct`, `fixed_steps` and `adaptive` to `basic`, `standard` and `advanced`. Each category description now stands on its own, without referring to another category. `TRUEFOUNDRY_MODEL_ROUTING` `categories` takes the new keys.
+- 80803da: Revert the internal `POST /api/internal/sessions/{session_id}/turns` endpoint and the `service` session source arm. Keep `getSessionById` for service-key assume-user turn flows.
+- f8ad5f0: Route the root thread when the spec model is `auto`. The spec is accepted only when model routing is on for the tenant, and it cannot carry model params. The root runs on the cheapest model and effort in the chosen cluster. If routing cannot choose one, the turn fails. A rebuilt turn resumes on the saved model and effort.
+- 8e000d0: Route an auto root thread to a new `frontier` model cluster. Subagents are never offered it, and `RouteInput` now takes the `categories` the classifier may choose from. GPT-6.1 Sol and Sonnet 5.5 at `max` move from `adaptive` to `frontier`. The `fixed_steps` and `adaptive` descriptions are sharpened. `TRUEFOUNDRY_MODEL_ROUTING.categories` takes an optional `frontier`.
+- 50ae5e0: Auto mode routes the root thread on the last few exchanges and their topic, not only the latest user message, and the `basic` category describes the conversation's work rather than a single request. A simple follow-up on a hard topic no longer drops the conversation to a lower category; it moves lower when simpler requests repeat, or when a new topic starts.
+- 9421cfb: Select each thread's model in the orchestrator, before the thread's first model call, instead of when the thread is built: a new turn's main thread is routed on the conversation and each new subagent on its delegated task. When model routing chooses a model, a new `thread.switch_model` event records it with `model.name` and `model.params.reasoning_effort`, and the model is saved with the thread. Any other model is neither recorded nor saved: a thread resumes on its saved routed model, or else on the model its spec or subagent request names, and rebuilds never route an existing thread. `thread.created` no longer carries a model. An unknown model or a failed Auto routing now ends the turn with an error instead of returning 422. `AgentThreadOrchestrator` takes a required `resolveModel` input; `ITurnResourceResolver.resolveModel` routes subagents, falls back to an Auto root's model and reports how the model was chosen, and `routeModel` is replaced by `autoModelRouterAvailable`. `ISessionStore.createTurn` no longer takes `main_thread_model`, and the new `patchThreadModel` saves a thread's model once chosen.
+- e4fd3d4: Backfill missing `config.sandbox.environment_name` on saved agents and inline session specs that have sandbox enabled, pinning each to the tenant default environment (or `trueforge-sandbox-env` when no default is set). Docs now require the field when sandbox is enabled instead of documenting omit-as-default.
+- cb4eff6: Add subagent model routing, off by default and enabled per tenant with `TRUEFOUNDRY_MODEL_ROUTING` in TrueFoundry mode. A classifier picks the task's cluster of model and effort pairs, and the subagent runs on the cheapest pair the caller has. Core adds the routing module (`createModelRouter`, which classifies with any `IDecisionModel`), `IDecisionModel` and `OpenAIDecisionModel`.
+- 4f26e1f: Record a fixed model spec's model on the main thread in the createTurn insert, and emit `thread.switch_model` only when routing picks a different model or effort.
+- c12c126: Built-in capabilities read the thread's model on each call instead of capturing it when built, and `ITurnResourceResolver` resolves a thread's model through a separate `resolveModel`; `resolveAgentDefinition` no longer takes or returns a model.
+- 8732a95: Persist the model each subagent runs on, including the effort returned with it, so a rebuilt subagent resumes on both. A subagent on a different model from its parent runs on that model's own defaults instead of the parent's params. `AgentDefinition` no longer carries the model; it's a separate `AgentModel`.
+- 5f25401: Built-in TrueForge MCP write and destructive tools require approval again, and "approve for this session" and timed approvals now work for them and carry over to later turns. `IToolSet` gains a required `supportsApprovals` flag, and approval policies apply to any tool set (system or user) where it is true. `AgentThread.getUserToolSets()` is replaced by `getToolSets()`.
+
+  - The built-in TrueForge MCP now tells the agent it can attach configured MCP servers and skills to the current chat. After attaching one, the agent asks the user to send another message, because the new tools are available from the next message.
+  - TrueForge MCP internal API tool calls use the process mTLS fetch and the caller's credential directly, instead of the Fern SDK passthrough client.
+
+- bf57ece: The built-in TrueForge MCP now uses the same id and name, `trueforge:mcp`, and labels its tools as `truefoundry-system` instead of `mcp`.
+- 5e8183a: Replay Claude reasoning signatures for OpenAI-compatible providers (`truefoundry`, `custom`, `fireworks`, `zai`, `together`) so turns keep their plan across tool calls instead of looping to the iteration limit
+- b0ce6ec: Bump high/critical dependency advisories where possible (node-forge, follow-redirects, body-parser, js-yaml, brace-expansion, source-map-js, launch-editor) and upgrade Jest to 30.
+- 3050b24: `x-tfg-mcp-headers` passes per-MCP-server headers. Open-source mode merges a server's entry over its registered headers, and an entry `Authorization` skips DCR. TrueFoundry mode sends the entry (flat, or a nested virtual MCP map) as `x-tfy-mcp-headers` and no longer calls authorize before connecting. On a 401: open-source fails when the entry carried `Authorization`, otherwise a DCR server restarts consent; TrueFoundry fails whenever the server had an entry, otherwise asks authorize for a consent URL and fails with 422 when authorize returns none or reports no consent is needed.
+
+## 0.186.0
+
+### Patch Changes
+
+- 4b8a354: Make the per-turn sub-agent concurrency limit configurable with `MAX_PARALLEL_SUB_AGENTS`, defaulting to 10.
+- 18b5718: Built-in TrueForge MCP tools no longer require approval. Session approval policies do not target system tool sets yet, so write and destructive tools from this server run without pausing.
+- bf57ece: The built-in TrueForge MCP now uses the same id and name, `trueforge:mcp`, and labels its tools as `truefoundry-system` instead of `mcp`.
+- b0ce6ec: Bump high/critical dependency advisories where possible (node-forge, follow-redirects, body-parser, js-yaml, brace-expansion, source-map-js, launch-editor) and upgrade Jest to 30.
+
+## 0.186.0-rc.1
+
+### Patch Changes
+
+- 4b8a354: Make the per-turn sub-agent concurrency limit configurable with `MAX_PARALLEL_SUB_AGENTS`, defaulting to 10.
+- 18b5718: Built-in TrueForge MCP tools no longer require approval. Session approval policies do not target system tool sets yet, so write and destructive tools from this server run without pausing.
+- bf57ece: The built-in TrueForge MCP now uses the same id and name, `trueforge:mcp`, and labels its tools as `truefoundry-system` instead of `mcp`.
+- b0ce6ec: Bump high/critical dependency advisories where possible (node-forge, follow-redirects, body-parser, js-yaml, brace-expansion, source-map-js, launch-editor) and upgrade Jest to 30.
+
 ## 0.185.0
 
 ### Patch Changes

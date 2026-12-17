@@ -30,6 +30,12 @@ export type {
   ThemePreset,
 } from './theme/types.js';
 
+export { ArtifactsPage } from './atoms/artifacts/ArtifactsPage.js';
+export type { ArtifactsPageProps } from './atoms/artifacts/ArtifactsPage.js';
+export { PushArtifactResult, PushArtifactStatus } from './atoms/artifacts/PushArtifactResult.js';
+export type { PushArtifactResultProps } from './atoms/artifacts/PushArtifactResult.js';
+export { ArtifactsButton } from './atoms/ArtifactsButton.js';
+export type { ArtifactsButtonProps } from './atoms/ArtifactsButton.js';
 export { EnvironmentsPage } from './atoms/environments/EnvironmentsPage.js';
 export type { EnvironmentsPageProps } from './atoms/environments/EnvironmentsPage.js';
 export { EnvironmentsButton } from './atoms/EnvironmentsButton.js';
@@ -44,11 +50,17 @@ export { Button } from './atoms/primitives/Button.js';
 export type { ButtonProps, ButtonSize, ButtonVariant, FixedVariantButtonProps } from './atoms/primitives/Button.js';
 export { CenteredModal } from './atoms/primitives/CenteredModal.js';
 export type { CenteredModalProps } from './atoms/primitives/CenteredModal.js';
+export { DataTable } from './atoms/primitives/DataTable.js';
+export type { DataTableProps } from './atoms/primitives/DataTable.js';
+export { DropdownSubmenu } from './atoms/primitives/DropdownSubmenu.js';
+export type { DropdownSubmenuProps } from './atoms/primitives/DropdownSubmenu.js';
 export type { IconButtonProps } from './atoms/primitives/IconButton.js';
 export { PopoverSelect } from './atoms/primitives/PopoverSelect.js';
 export type { PopoverSelectOption, PopoverSelectProps } from './atoms/primitives/PopoverSelect.js';
 export { ResponsiveDropdownMenu } from './atoms/primitives/ResponsiveDropdownMenu.js';
 export type { ResponsiveDropdownMenuProps } from './atoms/primitives/ResponsiveDropdownMenu.js';
+export { ShellLink } from './atoms/primitives/ShellLink.js';
+export type { ShellLinkProps } from './atoms/primitives/ShellLink.js';
 export { SideDrawer } from './atoms/primitives/SideDrawer.js';
 export type { SideDrawerAnchor, SideDrawerProps, SideDrawerSize } from './atoms/primitives/SideDrawer.js';
 export { Switch } from './atoms/primitives/Switch.js';
@@ -100,12 +112,20 @@ export { ChatFileDownload } from './atoms/ChatFileDownload.js';
 export type { ChatFileDownloadFile, ChatFileDownloadProps } from './atoms/ChatFileDownload.js';
 export { CodeEditor } from './atoms/CodeEditor.js';
 export type { CodeEditorProps } from './atoms/CodeEditor.js';
+export { CodeModeCallsCard } from './atoms/CodeModeCallsCard.js';
+export type { CodeModeCallsCardProps } from './atoms/CodeModeCallsCard.js';
+export { FilePreviewFolderBrowser } from './atoms/FilePreviewFolderBrowser.js';
+export type { FilePreviewFolderBrowserProps } from './atoms/FilePreviewFolderBrowser.js';
 export { FilePreviewPanel } from './atoms/FilePreviewPanel.js';
 export type { FilePreviewPanelProps, FilePreviewView } from './atoms/FilePreviewPanel.js';
 export { HistoryLoader } from './atoms/HistoryLoader.js';
 export type { HistoryLoaderProps } from './atoms/HistoryLoader.js';
 export { Markdown, preloadMarkdownOpenUI } from './atoms/Markdown.js';
 export type { MarkdownProps } from './atoms/Markdown.js';
+export { MarkdownTable } from './atoms/MarkdownTable.js';
+export type { MarkdownTableProps } from './atoms/MarkdownTable.js';
+export { MermaidDiagram } from './atoms/MermaidDiagram.js';
+export type { MermaidDiagramProps } from './atoms/MermaidDiagram.js';
 export { MessageActionBar } from './atoms/MessageActionBar.js';
 export type { MessageActionBarProps } from './atoms/MessageActionBar.js';
 export { MessageCancelledBanner } from './atoms/MessageCancelledBanner.js';
@@ -148,6 +168,7 @@ export { UserMessageEdit } from './atoms/UserMessageEdit.js';
 export type { UserMessageEditProps } from './atoms/UserMessageEdit.js';
 export { WelcomeScreen } from './atoms/WelcomeScreen.js';
 export type { WelcomeScreenProps } from './atoms/WelcomeScreen.js';
+export type { FolderLevel, FolderTree } from './filePreview/useFolderTree.js';
 
 export { AnalyticsEvents, AnalyticsProvider, useTrackAnalytics, withSessionProps } from './analytics/index.js';
 export type { AnalyticsConfig, AnalyticsEventProps, TrackAnalytics } from './analytics/index.js';
@@ -167,14 +188,22 @@ export type {
   McpServer as McpAuthServer,
 } from './atoms/adapters/McpAuthPromptAdapter.js';
 export type { ReasoningCardProps } from './atoms/adapters/ReasoningCardAdapter.js';
+export type { ThreadSwitchModelCardProps } from './atoms/adapters/ThreadSwitchModelCardAdapter.js';
 export { StepTree, StepTreeItem } from './atoms/agent-chat/StepTree.js';
 export type { StepTreeItemProps, StepTreeProps } from './atoms/agent-chat/StepTree.js';
+export { AgentSearchListPanel } from './atoms/AgentSearchListPanel.js';
+export type { AgentSearchListPanelProps } from './atoms/AgentSearchListPanel.js';
 export { AttachmentCard, USER_MESSAGE_ATTACHMENT_PREVIEW_REM } from './atoms/AttachmentCard.js';
 export type { AttachmentCardProps, AttachmentCardSize } from './atoms/AttachmentCard.js';
 export { AttachmentPickerButton } from './atoms/AttachmentPickerButton.js';
 export type { AttachmentPickerButtonProps } from './atoms/AttachmentPickerButton.js';
 export { AttachmentPreviewDialog } from './atoms/AttachmentPreviewDialog.js';
 export type { AttachmentPreviewDialogProps } from './atoms/AttachmentPreviewDialog.js';
+export { ComposerAssistantAgentsPicker } from './atoms/ComposerAssistantAgentsPicker.js';
+export type {
+  ComposerAssistantAgentsPickerProps,
+  ComposerAssistantAgentsPickerSelection,
+} from './atoms/ComposerAssistantAgentsPicker.js';
 export { ComposerLeftSection, ComposerRightSection, ComposerSendButton } from './atoms/ComposerSections.js';
 export type {
   ComposerLeftSectionProps,
@@ -222,6 +251,7 @@ export {
   ComposerAttachmentsContainer,
   MessageAttachmentsContainer,
 } from './containers/AttachmentsContainer.js';
+export { ComposerAssistantAgentsPickerContainer } from './containers/ComposerAssistantAgentsPickerContainer.js';
 export { ComposerContainer } from './containers/ComposerContainer.js';
 export type { ComposerContainerProps } from './containers/ComposerContainer.js';
 export { CustomActionContainer } from './containers/CustomActionContainer.js';
@@ -277,7 +307,9 @@ export { useTheme } from './theme/useTheme.js';
 
 // Runtime / server — consumer surface.
 export {
+  fixedModelName,
   mergeAgentSpec,
+  modelParams,
   trueForgeAttachmentAdapter,
   useTrueForgeAgentRuntime,
   useTrueForgeAgentSpec,
@@ -300,6 +332,8 @@ export type {
 } from '@truefoundry/trueforge-assistant-ui-runtime';
 
 // Server port types + factory
+export { ShareArtifactDialog } from './atoms/artifacts/ShareArtifactDialog.js';
+export type { ShareArtifactDialogProps } from './atoms/artifacts/ShareArtifactDialog.js';
 export { ClearChatButton } from './atoms/ClearChatButton.js';
 export {
   IS_CREATE_AGENT_METADATA_KEY,
@@ -310,6 +344,14 @@ export {
 export { ResetAgentBuilderButton } from './atoms/ResetAgentBuilderButton.js';
 export { SelectAgentEmptyState } from './atoms/SelectAgentEmptyState.js';
 export { ShareChatButton } from './atoms/ShareChatButton.js';
+export { SharePermissionsContent } from './atoms/SharePermissionsContent.js';
+export type {
+  ShareAccessPermission,
+  ShareCollaborator,
+  ShareOwner,
+  SharePermissionsContentProps,
+  ShareRoleOption,
+} from './atoms/SharePermissionsContent.js';
 export { ShareSessionDialog } from './atoms/ShareSessionDialog.js';
 export type { ShareSessionDialogProps } from './atoms/ShareSessionDialog.js';
 export { ShellActionsActionSlot } from './atoms/ShellActionsActionSlot.js';
@@ -320,6 +362,7 @@ export {
   useOptionalCustomActionRenderers,
 } from './server/CustomActionRenderersContext.js';
 export type { CustomActionRendererProps, CustomActionRenderers } from './server/CustomActionRenderersContext.js';
+export { clearDraftSpecPreferences } from './server/draftSpecPreferences.js';
 export {
   ServerProvider,
   useAgentMetricsServer,
@@ -366,7 +409,17 @@ export type {
   AgentSpec,
   AgentUIServer,
   ApprovalDecision,
+  Artifact,
+  ArtifactAccessGrant,
+  ArtifactAccessRole,
+  ArtifactAccessServer,
+  ArtifactAccessSubject,
+  ArtifactAccessSubjectType,
+  ArtifactFile,
+  ArtifactServer,
   AuthenticateConnectorRequest,
+  AutoModel,
+  AutoRoutingCategory,
   CatalogServer,
   CodeSnippet,
   CodeSnippetSampleCode,
@@ -386,6 +439,7 @@ export type {
   ConnectorConfigBase,
   ConnectorState,
   CreateConnectorRequest,
+  CreateDecisionModelRequest,
   CreateMemoryProviderRequest,
   CreateModelProviderRequest,
   CreateSandboxProviderRequest,
@@ -393,9 +447,15 @@ export type {
   CreateSkillRequest,
   CreateSkillRequestBase,
   CreateWebSearchProviderRequest,
+  DecisionModelBase,
+  DecisionModelCatalogEntry,
+  DecisionModelCatalogServer,
+  DecisionModelType,
   DefinedSkill,
+  FixedModel,
   GithubSkill,
   ImportGithubSkillRequest,
+  ListArtifactsParams,
   ListPermissionsRequest,
   ListPermissionsResponse,
   ListResult,
@@ -407,6 +467,7 @@ export type {
   MemoryProviderBase,
   MemoryProviderCatalogEntry,
   Model,
+  ModelAutoRouting,
   ModelCatalogServer,
   ModelEntry,
   ModelParams,
@@ -449,6 +510,7 @@ export type {
   TurnStreamData,
   TurnStreamingEvent,
   UpdateConnectorRequest,
+  UpdateDecisionModelRequest,
   UpdateMemoryProviderRequest,
   UpdateModelProviderRequest,
   UpdateSandboxProviderRequest,
@@ -516,12 +578,14 @@ export { AgentsLibrary } from './atoms/AgentsLibrary.js';
 export type { AgentsLibraryProps } from './atoms/AgentsLibrary.js';
 export { AgentsLibraryButton } from './atoms/AgentsLibraryButton.js';
 export type { AgentsLibraryButtonProps } from './atoms/AgentsLibraryButton.js';
+export { AgentUnsavedChangesStatus } from './atoms/AgentUnsavedChangesStatus.js';
+export type { AgentUnsavedChangesStatusProps } from './atoms/AgentUnsavedChangesStatus.js';
 export { ApprovalNavBanner } from './atoms/ApprovalNavBanner.js';
 export type { ApprovalNavBannerProps } from './atoms/ApprovalNavBanner.js';
 export { AgentConfigEditors } from './atoms/draft/AgentConfigEditors.js';
 export type { AgentConfigEditor, AgentConfigEditorsProps } from './atoms/draft/AgentConfigEditors.js';
 export { AgentConfigPanel, AgentConfigSection } from './atoms/draft/AgentConfigPanel.js';
-export type { AgentConfigPanelProps } from './atoms/draft/AgentConfigPanel.js';
+export type { AgentConfigPanelProps, OpenAgentConfigEditorOptions } from './atoms/draft/AgentConfigPanel.js';
 export { AgentCustomParametersEditor } from './atoms/draft/AgentCustomParametersEditor.js';
 export type { AgentCustomParametersEditorProps } from './atoms/draft/AgentCustomParametersEditor.js';
 export { AgentInstructionsDrawer } from './atoms/draft/AgentInstructionsDrawer.js';
@@ -552,6 +616,10 @@ export {
   DEFAULT_SETTINGS_SKILLS_URL,
 } from './atoms/draft/AgentSkillsHeaderActionSlot.js';
 export type { AgentSkillsHeaderActionSlotProps } from './atoms/draft/AgentSkillsHeaderActionSlot.js';
+export { AutoModelCandidatesPanel } from './atoms/draft/AutoModelCandidatesPanel.js';
+export type { AutoModelCandidatesPanelProps } from './atoms/draft/AutoModelCandidatesPanel.js';
+export { AutoModelRemovedWarning } from './atoms/draft/AutoModelRemovedWarning.js';
+export type { AutoModelRemovedWarningProps } from './atoms/draft/AutoModelRemovedWarning.js';
 export { DraftAgentConfigTrigger } from './atoms/draft/DraftAgentConfigTrigger.js';
 export type { DraftAgentConfigTriggerProps } from './atoms/draft/DraftAgentConfigTrigger.js';
 export { DraftCapabilitiesPanel } from './atoms/draft/DraftCapabilitiesPanel.js';
@@ -570,3 +638,4 @@ export { SaveAgentForm } from './atoms/SaveAgentForm.js';
 export type { SaveAgentFormProps } from './atoms/SaveAgentForm.js';
 export { SessionsBrowserButton } from './atoms/SessionsBrowserButton.js';
 export type { SessionsBrowserButtonProps } from './atoms/SessionsBrowserButton.js';
+export { UnsavedChangesIndicator } from './atoms/UnsavedChangesIndicator.js';

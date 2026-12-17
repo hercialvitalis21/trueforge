@@ -4,10 +4,22 @@
  */
 
 // Runtime
-export { ModelParamsSchema, ModelSchema } from './llm/model';
-export type { Model, ModelParams } from './llm/model';
+export {
+  AUTO_MODEL,
+  MAX_AUTO_CANDIDATE_MODELS,
+  MIN_AUTO_CANDIDATE_MODELS,
+  ModelDefinitionSchema,
+  ModelParamsSchema,
+  ModelSchema,
+  modelNames,
+  parseModelFqn,
+} from './llm/model';
+export type { AutoModel, FixedModel, Model, ModelDefinition, ModelParams } from './llm/model';
 export type { AgentDefinition } from './runtime/AgentDefinition';
+export { modelSnapshotFromAgent } from './runtime/AgentModel';
+export type { AgentModel } from './runtime/AgentModel';
 export { AgentThread } from './runtime/AgentThread';
+export { ModelSnapshotSchema } from './runtime/AgentThread.types';
 export type {
   AgentInfo,
   AgentParent,
@@ -17,17 +29,19 @@ export type {
   AgentThreadEvent,
   AgentThreadExecutionEvent,
   AgentThreadExecutionResult,
+  ModelSnapshot,
   SubAgentCompletion,
 } from './runtime/AgentThread.types';
 export { AgentThreadOrchestrator, DEFAULT_MAX_PARALLEL_SUB_AGENTS } from './runtime/AgentThreadOrchestrator';
 export type { CreateDynamicSubAgentThread } from './runtime/CreateDynamicSubAgentThread';
-export { isAgentUserMessage, isEmptyMessageContent, isFileContentPart } from './runtime/UserInputMessage';
+export { isAgentUserMessage, isEmptyMessageContent } from './runtime/UserInputMessage';
 export type { UserMessage } from './runtime/UserInputMessage';
 
 // Capability contracts
 export type { AgentCapability, CapabilityState, JsonValue } from './capabilities/AgentCapability';
 export type {
   AgentContextProcessorOutput,
+  AgentThreadContext,
   AgentThreadExecutionContext,
   PostToolCallAgentContextProcessor,
   PreLLMEphemeralAgentContextProcessor,
@@ -100,11 +114,40 @@ export {
 export { ToolSet } from './mcp/ToolSet';
 
 // LLM contracts
-export type { AgentMetadata, ILLM, LLMCreateParams, LLMCreateParamsStreaming, LLMRequestOptions } from './llm/ILLM';
+export type { ILLM, LLMCreateParams, LLMCreateParamsStreaming } from './llm/ILLM';
+export type { AgentMetadata, LLMRequestOptions, ModelUsageReason } from './llm/requestOptions';
 export { ResponseFormatSchema, toOpenAIResponseFormat } from './llm/responseFormat';
 export type { ResponseFormat } from './llm/responseFormat';
 export { SUPPORTED_REASONING_EFFORTS, VERCEL_AI_PROVIDER_NAMES, VercelAILLM } from './llm/VercelAILLM';
-export type { VercelAILLMConfig, VercelAIProviderConfig, VercelAIProviderName } from './llm/VercelAILLM';
+export type {
+  ReasoningEffort,
+  VercelAILLMConfig,
+  VercelAIProviderConfig,
+  VercelAIProviderName,
+} from './llm/VercelAILLM';
+
+// Decision model contracts
+export type { Decision, DecisionModel, DecisionModelCreateParams, IDecisionModel } from './decision/IDecisionModel';
+export { OpenAIDecisionModel } from './decision/OpenAIDecisionModel';
+export { DecisionModelChoiceProbabilitySchema, DecisionModelChoiceSchema } from './llm/openaiSchemas';
+export type { DecisionModelChoice, DecisionModelChoiceProbability } from './llm/openaiSchemas';
+
+// Model routing
+export {
+  DEFAULT_MOVE_DOWN_CONFIDENCE,
+  DEFAULT_ROUTING_QUESTION,
+  ROOT_ROUTING_CATEGORIES,
+  type RoutingCategory,
+  type RoutingQuestion,
+} from './modelRouting/question';
+export {
+  createModelRouter,
+  selectModel,
+  type ModelRouterDeps,
+  type RoutableModel,
+  type RouteInput,
+  type RoutingResult,
+} from './modelRouting/router';
 
 // Event contracts
 export {
@@ -121,6 +164,7 @@ export {
   ThreadContextCompactionStartedEventSchema,
   ThreadCreatedEventSchema,
   ThreadDoneEventSchema,
+  ThreadSwitchModelEventSchema,
   ToolApprovalRequiredEventSchema,
   ToolResponseEventSchema,
   ToolResponseRequiredEventSchema,
@@ -170,12 +214,10 @@ export type {
   LlmProviderType,
   LlmRequestOutcome,
   LlmStreamErrorKind,
-  McpConnectOutcome,
   McpDisconnectVia,
   McpMethod,
   McpOperationOutcome,
   McpServerClass,
-  McpTransport,
   OperationMetrics,
   OutboundHttpModule,
   OutboundHttpOutcome,
@@ -237,7 +279,15 @@ export { CodeModeDispatcher } from './sandbox/codeMode/CodeModeDispatcher';
 export type { CodeModeLogger } from './sandbox/codeMode/CodeModeDispatcher';
 export type { CodeModeClientInstall, CodeModeTransport } from './sandbox/codeMode/CodeModeTransport';
 export { CodeModeErrorSourceSchema, CodeModeReplySchema, CodeModeRequestSchema } from './sandbox/codeMode/types';
-export type { CodeModeErrorSource, CodeModeReply, CodeModeRequest } from './sandbox/codeMode/types';
+export type {
+  CodeModeApprovalHandle,
+  CodeModeApprovalOutcome,
+  CodeModeApprovalRequest,
+  CodeModeDenialCause,
+  CodeModeErrorSource,
+  CodeModeReply,
+  CodeModeRequest,
+} from './sandbox/codeMode/types';
 export { DaytonaSandboxProvider } from './sandbox/provider/DaytonaProvider';
 export type { DaytonaSandboxProviderOptions } from './sandbox/provider/DaytonaProvider';
 export {
@@ -294,6 +344,18 @@ export type {
 
 // Memory
 export type { MemoryFact, ScopedMemory } from './memory/ScopedMemory';
+
+// Artifacts
+export { ArtifactFilesMetadataSchema, type ArtifactFilesMetadata } from './artifacts/artifactFilesMetadata';
+export { ArtifactNameSchema, MAX_ARTIFACT_NAME_LENGTH } from './artifacts/artifactName';
+export { artifactFilesPrefix, isSafeRelativePath } from './artifacts/artifactPath';
+export type {
+  ArtifactFile,
+  ArtifactPushLimits,
+  IArtifactsProvider,
+  IObjectStore,
+  ObjectStoreEntry,
+} from './artifacts/ArtifactsProvider';
 
 // Skills: the ISkillMounter seam lets hosts plug in their own skill sources
 export { InstructionBuilder } from './InstructionBuilder';

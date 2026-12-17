@@ -3,87 +3,76 @@
 import { useTrackAnalytics } from '../../analytics/AnalyticsProvider.js';
 import { AnalyticsEvents } from '../../analytics/events.js';
 import { withSessionProps } from '../../analytics/sessionProps.js';
-import { Icon } from '../../icons/Icon.js';
 import { shellIsCreateAgent, useOptionalShellMode } from '../../server/ShellModeContext.js';
 import { useSlot } from '../../theme/SlotsProvider.js';
+import { useArtifactComposerAction } from '../artifacts/useArtifactComposerAction.js';
 import type { ComposerLeftSectionProps, ComposerRightSectionProps } from '../ComposerSections.js';
-import { auiButtonClass } from '../lib/buttonClasses.js';
 import { useCompactLayout } from '../lib/CompactLayoutContext.js';
 import { useIsMobile } from '../lib/useIsMobile.js';
-import { Tooltip } from '../primitives/Tooltip.js';
-import { DraftReasoningEffortSelector } from './DraftReasoningEffortSelector.js';
 
-export function DraftComposerLeftSection({ disabled, isRunning, onAttach }: ComposerLeftSectionProps) {
+export function DraftComposerLeftSection({ disabled, onAttach }: ComposerLeftSectionProps) {
   const shell = useOptionalShellMode();
   const track = useTrackAnalytics();
+  const artifactAction = useArtifactComposerAction();
   const DraftCompositeSelector = useSlot('DraftCompositeSelector');
   const DraftAgentConfigTrigger = useSlot('DraftAgentConfigTrigger');
   const DraftComposerActionsMenu = useSlot('DraftComposerActionsMenu');
   const compact = useCompactLayout();
   const isMobile = useIsMobile();
   const isBuilder = shell != null && shellIsCreateAgent(shell.mode);
-  const compactActions = [
-    {
-      id: 'agent-config',
-      label: 'Agent config',
-      icon: 'sliders',
-      onSelect: () => {
-        track(
-          AnalyticsEvents.Config.OPENED,
-          withSessionProps(undefined, {
-            ...(shell?.mode.status === 'active'
-              ? { agentId: shell.mode.agentId, agentName: shell.mode.agentName }
-              : {}),
-          }),
-        );
-        shell?.setAgentConfigOpen(true);
-      },
-    },
+  // Agent config lives in the plus menu only when the side panel can't be shown.
+  // With attach alone the control is that action's icon and opens the file picker.
+  const builderActions = [
+    ...(compact
+      ? [
+          {
+            id: 'agent-config',
+            label: 'Agent config',
+            icon: 'sliders',
+            onSelect: () => {
+              track(
+                AnalyticsEvents.Config.OPENED,
+                withSessionProps(undefined, {
+                  ...(shell?.mode.status === 'active'
+                    ? { agentId: shell.mode.agentId, agentName: shell.mode.agentName }
+                    : {}),
+                }),
+              );
+              shell?.setAgentConfigOpen(true);
+            },
+          },
+        ]
+      : []),
     ...(onAttach === undefined
       ? []
       : [
           {
             id: 'attach',
-            label: 'Attach a file',
+            label: 'Add Files or photos',
             icon: 'paperclip',
             onSelect: onAttach,
           },
         ]),
+    ...(artifactAction == null ? [] : [artifactAction]),
   ];
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-      {!isBuilder ? <DraftCompositeSelector disabled={disabled} isRunning={isRunning} onAttach={onAttach} /> : null}
-      {isBuilder && compact ? (
-        <DraftComposerActionsMenu actions={compactActions} disabled={disabled || isRunning} />
-      ) : null}
-      {isBuilder && !compact && isMobile ? <DraftAgentConfigTrigger disabled={disabled} isRunning={isRunning} /> : null}
-      {isBuilder && !compact && onAttach != null ? (
-        <Tooltip content="Attach a file">
-          <button
-            type="button"
-            disabled={disabled || isRunning}
-            aria-label="Attach a file"
-            className={auiButtonClass({ variant: 'ghost', size: 'icon' })}
-            onClick={onAttach}
-          >
-            <Icon name="paperclip" />
-          </button>
-        </Tooltip>
-      ) : null}
+      {!isBuilder ? <DraftCompositeSelector disabled={disabled} onAttach={onAttach} /> : null}
+      {isBuilder ? <DraftComposerActionsMenu actions={builderActions} disabled={disabled} /> : null}
+      {isBuilder && !compact && isMobile ? <DraftAgentConfigTrigger disabled={disabled} /> : null}
     </div>
   );
 }
 
-export function DraftComposerRightSection({ disabled, isRunning }: ComposerRightSectionProps) {
+export function DraftComposerRightSection({ disabled }: ComposerRightSectionProps) {
   const shell = useOptionalShellMode();
   const DraftModelSelector = useSlot('DraftModelSelector');
   const isBuilder = shell != null && shellIsCreateAgent(shell.mode);
 
   return (
     <div className="flex min-w-0 items-center gap-1">
-      {!isBuilder ? <DraftModelSelector disabled={disabled} isRunning={isRunning} /> : null}
-      <DraftReasoningEffortSelector disabled={disabled} isRunning={isRunning} />
+      {!isBuilder ? <DraftModelSelector disabled={disabled} /> : null}
     </div>
   );
 }

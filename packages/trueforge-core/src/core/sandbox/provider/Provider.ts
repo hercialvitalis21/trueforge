@@ -113,6 +113,11 @@ export interface SandboxProvider<TEnvironment = undefined> {
    */
   readonly envSupported: boolean;
   /**
+   * Timeout applied to `exec` when the caller passes no `timeoutSeconds`. Exposed so a caller
+   * that needs a longer floor can raise it without shrinking an operator who configured more.
+   */
+  readonly defaultExecTimeoutSeconds: number;
+  /**
    * Optional credential/access probe. Providers that need none may omit or resolve immediately.
    */
   validateAccess?(): Promise<void>;
@@ -142,6 +147,10 @@ export interface SandboxProvider<TEnvironment = undefined> {
   getSkillsDir(sandboxId: string): string;
   /** Path the skill downloader script is written to before it runs. */
   getSkillDownloaderPath(sandboxId: string): string;
+  /** Path the artifact transfer script is written to before it runs. */
+  getArtifactTransferPath(sandboxId: string): string;
+  /** Directory for artifact transfer files (upload and download request files, default pull destinations). */
+  getArtifactsDir(sandboxId: string): string;
   /** Downloads a file from the sandbox as a Buffer. Throws SandboxFileNotFoundError / SandboxNotAvailableError / SandboxPathIsDirectoryError / SandboxFileTooLargeError. */
   downloadFile(params: { sandboxId: string; path: string }): Promise<Buffer>;
   /** Uploads a file to the sandbox. */

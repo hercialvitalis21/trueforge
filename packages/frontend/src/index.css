@@ -22,14 +22,17 @@ body {
   height: 100%;
 }
 
-/* Primary CTA fill: gradient isn't a valid Tailwind color token, so paint it as background-image. */
-.harness-primary-gradient button.bg-primary-button-bg,
-.harness-primary-gradient .auth-screen-button {
-  background-image: radial-gradient(289.46% 144.73% at 8.33% 7.41%, #b27aff 0%, #155dfc 58.99%, #4f39f6 100%);
+/* Primary buttons: light uses solid indigo-500 token; dark keeps the brand gradient. */
+.harness-primary-gradient {
+  --harness-button-fill: linear-gradient(135deg, #a970ff 0%, #234cfc 100%);
+  --harness-primary-inset: inset 0 0.3125rem 0.3125rem 0 rgb(255 255 255 / 0.25);
 }
 
-.harness-primary-gradient[data-theme='light'] aside.bg-sidebar-bg button.bg-primary-button-bg {
-  box-shadow: 0 0.25rem 0.75rem color-mix(in oklab, #4f39f6 35%, transparent);
+/* Gradient isn't a valid Tailwind color token, so paint it as background-image (dark only). */
+.harness-primary-gradient[data-theme='dark'] button.bg-primary-button-bg,
+.harness-primary-gradient[data-theme='dark'] .auth-screen-button {
+  background-image: var(--harness-button-fill);
+  box-shadow: var(--harness-primary-inset);
 }
 
 /* New Agent welcome only: polka-dot canvas on the empty thread viewport.

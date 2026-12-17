@@ -2,7 +2,7 @@ import { AgentSpecSchema, DEFAULT_AGENT_CONFIG_ITERATION_LIMIT } from '../../src
 
 describe('AgentSpec RuntimeConfig defaults', () => {
   it('materializes config when omitted', () => {
-    const spec = AgentSpecSchema.parse({ model: { name: 'provider/model' } });
+    const spec = AgentSpecSchema.parse({ model: { type: 'fixed', name: 'provider/model' } });
     expect(spec.config.iteration_limit).toBe(DEFAULT_AGENT_CONFIG_ITERATION_LIMIT);
     expect(spec.config.sandbox).toEqual({ enabled: false, file_downloads: true });
     expect(spec.config.generative_ui).toEqual({ enabled: true });
@@ -12,11 +12,12 @@ describe('AgentSpec RuntimeConfig defaults', () => {
     expect(spec.config.context_management.large_tool_response.enabled).toBe(true);
     expect(spec.config.web_search).toEqual({ enabled: false });
     expect(spec.config.memory).toEqual({ enabled: false });
+    expect(spec.config.artifacts).toEqual({ enabled: false });
   });
 
   it('accepts an explicit memory toggle', () => {
     const spec = AgentSpecSchema.parse({
-      model: { name: 'provider/model' },
+      model: { type: 'fixed', name: 'provider/model' },
       config: { memory: { enabled: true } },
     });
     expect(spec.config.memory).toEqual({ enabled: true });
@@ -24,7 +25,7 @@ describe('AgentSpec RuntimeConfig defaults', () => {
 
   it('accepts an explicit input-token compaction trigger', () => {
     const spec = AgentSpecSchema.parse({
-      model: { name: 'provider/model' },
+      model: { type: 'fixed', name: 'provider/model' },
       config: {
         context_management: {
           compaction: {
@@ -43,7 +44,7 @@ describe('AgentSpec RuntimeConfig defaults', () => {
 
   it('fills generative_ui when other config fields are present', () => {
     const spec = AgentSpecSchema.parse({
-      model: { name: 'provider/model' },
+      model: { type: 'fixed', name: 'provider/model' },
       config: { sandbox: { enabled: true } },
     });
     expect(spec.config.sandbox.enabled).toBe(true);
@@ -53,9 +54,34 @@ describe('AgentSpec RuntimeConfig defaults', () => {
 
   it('allows opting out of generative_ui', () => {
     const spec = AgentSpecSchema.parse({
-      model: { name: 'provider/model' },
+      model: { type: 'fixed', name: 'provider/model' },
       config: { generative_ui: { enabled: false } },
     });
     expect(spec.config.generative_ui.enabled).toBe(false);
   });
+});
+
+describe('AgentSpec MCP tool selectors', () => {
+  const specWith = (mcpServer: Record<string, unknown>) => ({
+    model: { type: 'fixed', name: 'provider/model' },
+    mcp_servers: [{ name: 'server', ...mcpServer }],
+  });
+
+  it('accepts the reserved selector tags and literal tool names', () => {
+    const spec = AgentSpecSchema.parse(
+      specWith({
+        enable_tools: ['@read-only', 'search'],
+        disable_tools: ['delete_page'],
+        require_approval_for_tools: ['@write', '@destructive'],
+      }),
+    );
+    expect(spec.mcp_servers?.[0]?.enable_tools).toEqual(['@read-only', 'search']);
+  });
+
+  it.each(['enable_tools', 'disable_tools', 'preload_tools', 'require_approval_for_tools'])(
+    'rejects an unknown @-prefixed selector in %s',
+    field => {
+      expect(AgentSpecSchema.safeParse(specWith({ [field]: ['@everything'] })).success).toBe(false);
+    },
+  );
 });

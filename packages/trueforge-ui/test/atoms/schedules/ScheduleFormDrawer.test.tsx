@@ -112,7 +112,7 @@ function renderDrawer({
             name: 'demo-agent',
             agentId: 'demo-agent',
             agentSpec: {
-              model: { name: 'openai/gpt-4.1' },
+              model: { type: 'fixed' as const, name: 'openai/gpt-4.1' },
               mcpServers: [{ name: 'Slack 1234' }],
             },
           },
@@ -180,7 +180,10 @@ describe('ScheduleFormDrawer', () => {
         {
           name: 'demo-agent',
           agentId: 'demo-agent',
-          agentSpec: { model: { name: 'openai/gpt-4.1' }, mcpServers: [{ name: 'Slack 1234' }] },
+          agentSpec: {
+            model: { type: 'fixed' as const, name: 'openai/gpt-4.1' },
+            mcpServers: [{ name: 'Slack 1234' }],
+          },
         },
         { name: 'other-agent', agentId: 'other-agent' },
       ];
@@ -398,7 +401,7 @@ describe('ScheduleFormDrawer', () => {
               name: 'demo-agent',
               agentId: 'demo-agent',
               agentSpec: {
-                model: { name: 'openai/gpt-4.1' },
+                model: { type: 'fixed' as const, name: 'openai/gpt-4.1' },
                 mcpServers: [{ name: 'Slack 1234' }],
               },
             },
@@ -489,6 +492,42 @@ describe('ScheduleFormDrawer', () => {
     expect(screen.queryByRole('heading', { name: 'Test Schedule' })).not.toBeInTheDocument();
   });
 
+  it('edits the task in full screen and saves the new text', async () => {
+    const updateSchedule = vi.fn(async req =>
+      pausedSchedule({ id: req.id, name: req.name, task: req.task, cron: req.cron, status: req.status }),
+    );
+    const onOpenChange = vi.fn();
+    const track = vi.fn();
+    renderDrawer({
+      mode: 'edit',
+      schedule: pausedSchedule({ status: 'active', task: 'summarize' }),
+      scheduleServer: mockScheduleServer({ updateSchedule }),
+      onOpenChange,
+      track,
+    });
+
+    expect(screen.queryByLabelText('Task (full screen)')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit task full screen' }));
+
+    const fullScreenTask = await screen.findByLabelText('Task (full screen)');
+    expect(fullScreenTask).toHaveValue('summarize');
+    expect(track).toHaveBeenCalledWith(AnalyticsEvents.Schedule.TASK_FULL_SCREEN_OPENED, { agent_id: 'demo-agent' });
+
+    fireEvent.change(fullScreenTask, { target: { value: 'summarize\nand post the digest' } });
+    expect(screen.getByLabelText('Task')).toHaveValue('summarize\nand post the digest');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Task (full screen)')).not.toBeInTheDocument();
+    });
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      expect(updateSchedule).toHaveBeenCalledWith(expect.objectContaining({ task: 'summarize\nand post the digest' }));
+    });
+  });
+
   it('prefills create from an agent id that differs from the name', async () => {
     const searchAgents = vi.fn(async (_opts: { query?: string; limit?: number; pageToken?: string } = {}) => ({
       data: [
@@ -496,7 +535,7 @@ describe('ScheduleFormDrawer', () => {
           name: 'Demo Bot',
           agentId: 'agt_demo',
           agentSpec: {
-            model: { name: 'openai/gpt-4.1' },
+            model: { type: 'fixed' as const, name: 'openai/gpt-4.1' },
             mcpServers: [{ name: 'Slack 1234' }],
           },
         },
@@ -542,7 +581,7 @@ describe('ScheduleFormDrawer', () => {
             {
               name: 'Prefill Bot',
               agentId: 'agt_prefill',
-              agentSpec: { model: { name: 'openai/gpt-4.1' }, mcpServers: [] },
+              agentSpec: { model: { type: 'fixed' as const, name: 'openai/gpt-4.1' }, mcpServers: [] },
             },
           ],
         };
@@ -552,7 +591,7 @@ describe('ScheduleFormDrawer', () => {
           {
             name: 'Picked Bot',
             agentId: 'agt_picked',
-            agentSpec: { model: { name: 'openai/gpt-4.1' }, mcpServers: [] },
+            agentSpec: { model: { type: 'fixed' as const, name: 'openai/gpt-4.1' }, mcpServers: [] },
           },
         ],
       };

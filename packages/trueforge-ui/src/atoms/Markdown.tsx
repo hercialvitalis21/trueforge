@@ -9,6 +9,9 @@ import { useSlot, useThemeMode } from '../theme/SlotsProvider.js';
 import { useOptionalContentClassNames } from '../theme/ThemeProvider.js';
 import { ExternalUrlConfirmProvider, MarkdownExternalImage, MarkdownExternalLink } from './externalUrlConfirm.js';
 import { cn } from './lib/cn.js';
+import { sliceNodeSource } from './lib/tableExport.js';
+import type { MarkdownTableProps } from './MarkdownTable.js';
+import type { MermaidDiagramProps } from './MermaidDiagram.js';
 import type { OpenUiFenceBlockProps } from './OpenUiFenceBlock.js';
 import type { SandboxArtifactDownloadProps } from './SandboxArtifactDownload.js';
 import type { SyntaxHighlighterProps } from './SyntaxHighlighter.js';
@@ -36,6 +39,8 @@ export type MarkdownProps = {
   readOnly?: boolean;
   /** Shown on hover over sandbox artifact filenames when `readOnly` is true. */
   sandboxDownloadReadOnlyTooltip?: string;
+  /** Renders no `sandbox_artifacts` blocks, e.g. when the same message already previews its saved artifacts. */
+  hideSandboxArtifacts?: boolean;
   className?: string;
 };
 
@@ -60,27 +65,36 @@ function makeComponents(opts: {
   isStreaming?: boolean;
   /** Latest unmatched fence body; read via ref so `components` identity stays stable across growth. */
   getActiveFenceCode: () => string | null;
+  /** Latest markdown, read via ref so `components` identity stays stable while content streams in. */
+  getContent: () => string;
   darkTheme: boolean;
   fileDownloadBaseUrl?: string;
   onDownloadArtifact?: (path: string, filename: string) => Promise<void>;
   readOnly?: boolean;
   sandboxDownloadReadOnlyTooltip?: string;
+  hideSandboxArtifacts?: boolean;
   OpenUiFenceBlock: ComponentType<OpenUiFenceBlockProps>;
   SandboxArtifactDownload: ComponentType<SandboxArtifactDownloadProps>;
   SyntaxHighlighter: ComponentType<SyntaxHighlighterProps>;
+  MarkdownTable: ComponentType<MarkdownTableProps>;
+  MermaidDiagram: ComponentType<MermaidDiagramProps>;
   inlineCodeClassName?: string;
 }): Components {
   const {
     isStreaming,
     getActiveFenceCode,
+    getContent,
     darkTheme,
     fileDownloadBaseUrl,
     onDownloadArtifact,
     readOnly,
     sandboxDownloadReadOnlyTooltip,
+    hideSandboxArtifacts,
     OpenUiFenceBlock,
     SandboxArtifactDownload,
     SyntaxHighlighter,
+    MarkdownTable,
+    MermaidDiagram,
     inlineCodeClassName,
   } = opts;
 
@@ -88,16 +102,29 @@ function makeComponents(opts: {
     // External http(s) links/images confirm first; trusted hosts skip via localStorage.
     a: MarkdownExternalLink,
     img: MarkdownExternalImage,
+    table({ node, children }) {
+      return (
+        <MarkdownTable
+          showActions={isStreaming !== true}
+          getMarkdownSource={() => sliceNodeSource({ content: getContent(), position: node?.position })}
+        >
+          <table>{children}</table>
+        </MarkdownTable>
+      );
+    },
     // Strip default <pre> wrapper — each block renderer provides its own container.
     pre({ children }: { children?: ReactNode }) {
       return <>{children}</>;
     },
     code({ className, children }) {
       const language = /language-(\w+)/.exec(className ?? '')?.[1];
-      const code = String(children ?? '').replace(/\n$/, '');
+      const raw = String(children ?? '');
+      const code = raw.replace(/\n$/, '');
 
-      // Inline code: no language class
-      if (!className) {
+      // Unlabeled fences share the missing language-* className with inline `code`; fenced
+      // bodies keep a trailing newline in the AST, so use that to keep them as blocks.
+      const isInline = className == null && !raw.includes('\n');
+      if (isInline) {
         return (
           <code
             className={cn('aui-inline-code rounded bg-secondary-bg px-1 py-0.5 font-mono text-sm', inlineCodeClassName)}
@@ -112,6 +139,8 @@ function makeComponents(opts: {
       }
 
       if (language === 'sandbox_artifacts') {
+        // The same message already previews these files as saved artifacts; a second block would duplicate them.
+        if (hideSandboxArtifacts) return null;
         return (
           <SandboxArtifactDownload
             code={code}
@@ -125,11 +154,14 @@ function makeComponents(opts: {
 
       // Only the unmatched growing fence skips Prism; closed fences stay highlighted.
       const activeFenceCode = getActiveFenceCode();
-      const isActiveOversizedFence =
-        isStreaming === true &&
-        activeFenceCode != null &&
-        code === activeFenceCode &&
-        code.length > LARGE_STREAMING_FENCE_CHARS;
+      const isActiveStreamingFence = isStreaming === true && activeFenceCode != null && code === activeFenceCode;
+
+      // When a mermaid fence is still streaming its source is incomplete and would fail to parse, so show code until it closes.
+      if (language === 'mermaid' && !isActiveStreamingFence) {
+        return <MermaidDiagram code={code} darkTheme={darkTheme} />;
+      }
+
+      const isActiveOversizedFence = isActiveStreamingFence && code.length > LARGE_STREAMING_FENCE_CHARS;
 
       if (isActiveOversizedFence) {
         return (
@@ -158,6 +190,7 @@ export function Markdown({
   onDownloadArtifact,
   readOnly,
   sandboxDownloadReadOnlyTooltip,
+  hideSandboxArtifacts,
   className,
 }: MarkdownProps) {
   const mode = useThemeMode();
@@ -166,24 +199,32 @@ export function Markdown({
   const OpenUiFenceBlock = useSlot('OpenUiFenceBlock');
   const SandboxArtifactDownload = useSlot('SandboxArtifactDownload');
   const SyntaxHighlighter = useSlot('SyntaxHighlighter');
+  const MarkdownTable = useSlot('MarkdownTable');
+  const MermaidDiagram = useSlot('MermaidDiagram');
 
   // Ref keeps `components` stable while the active fence grows so completed Prism trees do not remount.
   const activeFenceCodeRef = useRef<string | null>(null);
   activeFenceCodeRef.current = isStreaming === true ? getActiveStreamingFenceCode(content) : null;
+  const contentRef = useRef(content);
+  contentRef.current = content;
 
   const components = useMemo(
     () =>
       makeComponents({
         isStreaming,
         getActiveFenceCode: () => activeFenceCodeRef.current,
+        getContent: () => contentRef.current,
         darkTheme,
         fileDownloadBaseUrl,
         onDownloadArtifact,
         readOnly,
         sandboxDownloadReadOnlyTooltip,
+        hideSandboxArtifacts,
         OpenUiFenceBlock,
         SandboxArtifactDownload,
         SyntaxHighlighter,
+        MarkdownTable,
+        MermaidDiagram,
         inlineCodeClassName: classNames.inlineCode,
       }),
     [
@@ -193,9 +234,12 @@ export function Markdown({
       onDownloadArtifact,
       readOnly,
       sandboxDownloadReadOnlyTooltip,
+      hideSandboxArtifacts,
       OpenUiFenceBlock,
       SandboxArtifactDownload,
       SyntaxHighlighter,
+      MarkdownTable,
+      MermaidDiagram,
       classNames.inlineCode,
     ],
   );

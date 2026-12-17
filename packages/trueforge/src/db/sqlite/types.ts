@@ -21,15 +21,19 @@ import type { TurnMetricsCheckpoint } from '@truefoundry/trueforge-core/agent-se
 import type {
   AgentInfo,
   AgentParent,
+  ArtifactFilesMetadata,
   ContextMessage,
   JsonValue,
   MCPServerInitInfo,
+  ModelSnapshot,
   SandboxInfo,
   SubAgentCompletion,
 } from '@truefoundry/trueforge-core/core';
 import type { CurrentContextUsage } from '@truefoundry/trueforge-core/core/runtime/contextUsage';
 import type { ColumnType, Generated, JSONColumnType } from 'kysely';
+import type { ChannelManifest, ChannelStatus, ChannelType } from '../../schemas/channel';
 import type { ConfigurationManifest } from '../../schemas/configuration';
+import type { DecisionModelManifest } from '../../schemas/decisionModel';
 import type { McpServerManifest } from '../../schemas/mcpServer';
 import type { MemoryProviderManifest } from '../../schemas/memoryProvider';
 import type { ModelProviderManifest } from '../../schemas/modelProvider';
@@ -41,9 +45,9 @@ import type {
 } from '../../schemas/sandboxEnvironment';
 import type { StoredSandboxProviderManifest } from '../../schemas/sandboxProvider';
 import type { ScheduleManifest, ScheduleRunStatus, ScheduleStatus } from '../../schemas/schedule';
-import type { SessionGrantSubjectType } from '../../schemas/sessionGrant';
 import type { SkillManifest } from '../../schemas/skill';
 import type { WebSearchProviderManifest } from '../../schemas/webSearchProvider';
+import type { AccessControlSubjectType } from '../accessControlStore';
 import type { OAuthClient, OAuthPendingAuthorizationData, OAuthServer, OAuthToken } from '../mcpServerStore';
 
 /**
@@ -54,6 +58,7 @@ export interface TurnThreadCheckpoint {
   parent: AgentParent | null;
   completion: SubAgentCompletion | null;
   pending_mcp_auth: boolean;
+  model: ModelSnapshot | null;
 }
 
 /** Turn-level checkpoint — threads live in `turn_thread`; only owned top-level keys remain. */
@@ -99,16 +104,19 @@ export interface SessionTable {
 }
 
 /**
- * Explicit read grants on a session — mirrors the Postgres `access_control`.
- * PRIMARY KEY (tenant_id, session_id, subject_type, subject_id)
- * FK (session_id) → session(session_id) ON DELETE CASCADE
+ * Role grants on a resource — mirrors the Postgres `access_control`.
+ * PRIMARY KEY (id)
+ * UNIQUE (tenant_id, resource_type, resource_id, subject_type, subject_id, role)
+ * FK (resource_id) → session(session_id) ON DELETE CASCADE, while sessions are the only resource
  */
 export interface AccessControlTable {
+  id: string;
   tenant_id: string;
-  session_id: string;
-  subject_type: SessionGrantSubjectType;
+  resource_type: string;
+  resource_id: string;
+  subject_type: AccessControlSubjectType;
   subject_id: string;
-  granted_by_subject: JsonbColumn<Subject>;
+  role: string;
   created_at: string;
 }
 
@@ -245,6 +253,19 @@ export interface ModelProviderTable {
 export interface WebSearchProviderTable {
   tenant_id: string;
   manifest: JsonbColumn<WebSearchProviderManifest>;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * Configured decision model — mirrors the Postgres `decision_model` table.
+ * PRIMARY KEY (tenant_id, name)
+ */
+export interface DecisionModelTable {
+  tenant_id: string;
+  name: string;
+  is_default: number;
+  manifest: JsonbColumn<DecisionModelManifest>;
   created_at: string;
   updated_at: string;
 }
@@ -417,6 +438,32 @@ export interface ScheduleRunTable {
 }
 
 /**
+ * External messaging apps connected to an agent — mirrors the Postgres `channel` table.
+ * UNIQUE (tenant_id, agent_id, type); UNIQUE (type, external_ref)
+ */
+export interface ChannelTable {
+  id: string;
+  tenant_id: string;
+  type: ChannelType;
+  agent_id: string;
+  agent_name: string;
+  external_ref: string;
+  manifest: JsonbColumn<ChannelManifest>;
+  status: ChannelStatus;
+  created_by_subject: JsonbColumn<Subject>;
+  created_at: string;
+  updated_at: string;
+}
+
+/** PRIMARY KEY (tenant_id, channel_id, thread_ref): which session an external conversation thread continues. */
+export interface ChannelSubscriptionTable {
+  tenant_id: string;
+  channel_id: string;
+  thread_ref: string;
+  session_id: string;
+}
+
+/**
  * PRIMARY KEY (id)
  * UNIQUE (tenant_id, name) — the natural lookup key;
  */
@@ -466,6 +513,35 @@ export interface OAuthPendingAuthorizationTable {
   created_at: string;
 }
 
+/**
+ * PRIMARY KEY (id).
+ */
+export interface ArtifactTable {
+  id: string;
+  tenant_id: string;
+  name: string;
+  latest_version: number;
+  latest_file_metadata: JsonbColumn<ArtifactFilesMetadata> | null;
+  created_by_subject: JsonbColumn<Subject>;
+  created_by_session_id: string;
+  created_by_agent_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * PRIMARY KEY (artifact_id, version); FK → artifact ON DELETE CASCADE.
+ */
+export interface ArtifactVersionTable {
+  artifact_id: string;
+  version: number;
+  files_metadata: JsonbColumn<ArtifactFilesMetadata>;
+  created_at: string;
+  created_by_subject: JsonbColumn<Subject>;
+  created_by_session_id: string;
+  created_by_agent_id: string | null;
+}
+
 export interface Database {
   session: SessionTable;
   access_control: AccessControlTable;
@@ -480,6 +556,7 @@ export interface Database {
   model_provider: ModelProviderTable;
   web_search_provider: WebSearchProviderTable;
   memory_provider: MemoryProviderTable;
+  decision_model: DecisionModelTable;
   configuration: ConfigurationTable;
   skill: SkillTable;
   sandbox_provider: SandboxProviderTable;
@@ -489,7 +566,11 @@ export interface Database {
   sandbox_environment_secret: SandboxEnvironmentSecretTable;
   schedule: ScheduleTable;
   schedule_run: ScheduleRunTable;
+  channel: ChannelTable;
+  channel_subscription: ChannelSubscriptionTable;
   mcp_server: McpServerTable;
   oauth_token: OAuthTokenTable;
   oauth_pending_authorization: OAuthPendingAuthorizationTable;
+  artifact: ArtifactTable;
+  artifact_version: ArtifactVersionTable;
 }

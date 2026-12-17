@@ -5,7 +5,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { createMockAgentUIServer, createMockCatalog, tenantSessionSharing } from '../server/mockServer.js';
 
-vi.mock('@truefoundry/trueforge-assistant-ui-runtime', () => ({
+vi.mock('@truefoundry/trueforge-assistant-ui-runtime', async importOriginal => ({
+  ...(await importOriginal<typeof import('@truefoundry/trueforge-assistant-ui-runtime')>()),
   trueForgeAttachmentAdapter: {},
   useTrueForgeAgentRuntime: () =>
     useExternalStoreRuntime<ThreadMessageLike>({
@@ -25,7 +26,7 @@ vi.mock('@truefoundry/trueforge-assistant-ui-runtime', () => ({
     loadMore: vi.fn(),
   }),
   useTrueForgeAgentSpec: () => ({
-    agentSpec: { model: { name: 'openai-main/gpt-4.1' } },
+    agentSpec: { model: { type: 'fixed', name: 'openai-main/gpt-4.1' } },
   }),
   useTrueForgeFlushAgentSpec: () => async () => {},
   useTrueForgeAdoptAgentSpec: () => vi.fn(),
@@ -47,6 +48,7 @@ vi.mock('@/plugins/trueforge-agent-server-adapter/index.js', () => ({
         data: {
           sandbox: { enabled: true, environments: { enabled: true } },
           skill: { enabled: true },
+          autoModelRouting: { status: 'not_supported' },
           sessionSharing: tenantSessionSharing,
           settings: allSettingsSections(true),
         },
@@ -123,7 +125,7 @@ describe('TrueForgeUI', () => {
       switch (layout) {
         case 'sidebar':
           expect(screen.getByRole('button', { name: 'Start new chat' })).toBeInTheDocument();
-          expect(screen.queryByRole('button', { name: /^(Collapse|Expand) sidebar$/ })).not.toBeInTheDocument();
+          expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument();
           break;
         case 'drawer':
           expect(screen.getByRole('button', { name: 'New Chat' })).toBeInTheDocument();
@@ -158,14 +160,17 @@ describe('TrueForgeUI', () => {
 
     const avatar = await screen.findByLabelText('Ada Lovelace');
     expect(avatar.querySelector('[data-slot="avatar-fallback"]')).toHaveTextContent(/^A$/);
-    expect(avatar).toHaveTextContent('Ada Lovelace');
     if (layout === 'sidebar') {
+      // Desktop sidebar shows the display name beside the avatar.
+      expect(avatar).toHaveTextContent('Ada Lovelace');
       expect(avatar.closest('aside')).not.toBeNull();
-      expect(avatar).toHaveClass('w-14.5');
-    } else if (layout === 'drawer') {
-      expect(avatar.closest('header')).not.toBeNull();
     } else {
-      expect(avatar.closest('footer')).not.toBeNull();
+      expect(avatar).toHaveTextContent('Ada Lovelace');
+      if (layout === 'drawer') {
+        expect(avatar.closest('header')).not.toBeNull();
+      } else {
+        expect(avatar.closest('footer')).not.toBeNull();
+      }
     }
   });
 
@@ -184,9 +189,8 @@ describe('TrueForgeUI', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Open chat' }));
     }
 
-    expect(await screen.findByTestId('custom-user-avatar')).toHaveTextContent(
-      layout === 'sidebar' ? 'labeled user' : 'compact user',
-    );
+    // Sidebar and other layouts use the default (non-labeled) avatar chrome.
+    expect(await screen.findByTestId('custom-user-avatar')).toHaveTextContent('compact user');
   });
 
   it('keeps the widget open across mutable runtime remounts', async () => {
@@ -237,6 +241,7 @@ describe('TrueForgeUI', () => {
         data: {
           sandbox: { enabled: true, environments: { enabled: true } },
           skill: { enabled: true },
+          autoModelRouting: { status: 'not_supported' },
           sessionSharing: tenantSessionSharing,
         },
       })
@@ -244,6 +249,7 @@ describe('TrueForgeUI', () => {
         data: {
           sandbox: { enabled: false, environments: { enabled: false } },
           skill: { enabled: false, reason: 'Select Sandbox first' },
+          autoModelRouting: { status: 'not_supported' },
           sessionSharing: tenantSessionSharing,
         },
       });
@@ -275,8 +281,8 @@ describe('TrueForgeUI', () => {
       expect(getMcp).toHaveBeenCalledTimes(1);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Tools (1)' }));
-    fireEvent.click(screen.getByRole('button', { name: /Skills/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: /Skills/ }), { key: 'ArrowRight' });
     expect(await screen.findByRole('status')).toHaveTextContent('Select Sandbox first');
   });
 
@@ -580,21 +586,23 @@ describe('SidebarLayout', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
       const settingsHeading = await screen.findByRole('heading', { name: 'Settings' });
       const settingsNav = screen.getByRole('button', { name: 'Navigation' });
-      expect(settingsHeading.previousElementSibling).toBe(settingsNav);
+      expect(settingsHeading.parentElement?.previousElementSibling).toBe(settingsNav);
       expect(screen.queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
 
       fireEvent.click(settingsNav);
       fireEvent.click(
         within(screen.getByRole('dialog', { name: 'Navigation' })).getByRole('button', { name: /^Agents/ }),
       );
-      const agentsHeading = await screen.findByRole('heading', { name: 'Agents' });
-      expect(agentsHeading.previousElementSibling).toBe(screen.getByRole('button', { name: 'Navigation' }));
+      const agentsHeading = await screen.findByRole('heading', { name: 'Agents Registry' });
+      expect(agentsHeading.parentElement?.previousElementSibling).toBe(
+        screen.getByRole('button', { name: 'Navigation' }),
+      );
     } finally {
       Object.defineProperty(window, 'matchMedia', { configurable: true, value: originalMatchMedia });
     }
   });
 
-  it('shows the default icon mark in the permanent rail', () => {
+  it('shows the default logomark, title, and collapse control in the permanent sidebar', () => {
     const { container } = render(
       <SlotsProvider>
         <RuntimeHarness messages={[]}>
@@ -605,13 +613,13 @@ describe('SidebarLayout', () => {
       </SlotsProvider>,
     );
 
-    const mark = container.querySelector('aside svg');
-    expect(mark).toHaveAttribute('viewBox', '0 0 140 140');
-    expect(screen.queryByText('TrueForge')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^(Collapse|Expand) sidebar$/ })).not.toBeInTheDocument();
+    // Expanded rail uses the compact logomark slot (same as collapsed) so the icon column stays fixed.
+    expect(container.querySelector('aside svg')).toBeInTheDocument();
+    expect(screen.getByText('TrueForge')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument();
   });
 
-  it('uses the square brand icon in the rail (not the wide wordmark)', () => {
+  it('uses the square brand icon plus title in the sidebar rail (logo mode still collapses to icon)', () => {
     const { container } = render(
       <SlotsProvider
         theme={{ brand: { mode: 'logo', name: 'Acme', icon: '/acme-icon.svg', logo: '/acme-wordmark.svg' } }}
@@ -625,10 +633,10 @@ describe('SidebarLayout', () => {
     );
 
     expect(container.querySelector('aside img')).toHaveAttribute('src', '/acme-icon.svg');
-    expect(screen.queryByText('Acme')).not.toBeInTheDocument();
+    expect(screen.getByText('Acme')).toBeInTheDocument();
   });
 
-  it('supports icon-only branding in the rail', () => {
+  it('supports icon-only branding in the sidebar', () => {
     const { container } = render(
       <SlotsProvider theme={{ brand: { mode: 'icon-only', name: 'Acme', icon: '/acme-icon.svg' } }}>
         <RuntimeHarness messages={[]}>
@@ -644,7 +652,7 @@ describe('SidebarLayout', () => {
     expect(screen.queryByText('Acme')).not.toBeInTheDocument();
   });
 
-  it('shows a permanent labeled rail with New Chat and no expand control', () => {
+  it('shows a labeled sidebar with New Chat and a collapse control', () => {
     const { container } = render(
       <SlotsProvider theme={{ brand: { mode: 'icon-title', name: 'Acme', icon: '/acme.svg' } }}>
         <RuntimeHarness messages={[]}>
@@ -656,11 +664,13 @@ describe('SidebarLayout', () => {
     );
 
     expect(container.querySelector('aside img')).toHaveAttribute('src', '/acme.svg');
-    expect(screen.queryByText('Acme')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Start new chat' })).toBeInTheDocument();
-    expect(screen.getByText('New Chat')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Documentation' })).toHaveAttribute('href', 'https://trueforge.dev');
-    expect(screen.queryByRole('button', { name: /^(Collapse|Expand) sidebar$/ })).not.toBeInTheDocument();
+    expect(screen.getByText('Acme')).toBeInTheDocument();
+    const newChat = screen.getByRole('button', { name: 'Start new chat' });
+    expect(newChat).toBeInTheDocument();
+    expect(newChat).toHaveTextContent('New Chat');
+    // Docs live under Schedules / mobile drawer — desktop rail footer omits them.
+    expect(screen.queryByRole('link', { name: 'Documentation' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument();
   });
 
   it('keeps recent history visible when a named chat loads in the same page', async () => {
@@ -691,20 +701,26 @@ describe('SidebarLayout', () => {
     );
 
     const recentChats = screen.getByRole('complementary', { name: 'Recent chats' });
-    expect(recentChats).toHaveClass('hidden', 'md:flex');
-    expect(recentChats.parentElement?.previousElementSibling?.tagName).toBe('HEADER');
-    expect(screen.getAllByText('New Chat')).toHaveLength(2);
+    // Chat history lives in the app rail under Settings, with its filter heading.
+    expect(recentChats.closest('[data-slot="aui_app-rail"]')).not.toBeNull();
+    expect(within(recentChats).getByRole('heading', { name: 'Chat History' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'New Chat' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Start new agent' }));
-    await waitFor(() => {
-      expect(screen.queryByRole('complementary', { name: 'Recent chats' })).not.toBeInTheDocument();
-    });
+    expect(screen.getByRole('complementary', { name: 'Recent chats' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Start new chat' }));
-    expect(await screen.findByRole('complementary', { name: 'Recent chats' })).toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: 'Recent chats' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Open named chat' }));
-    expect(await screen.findByRole('complementary', { name: 'Recent chats' })).toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: 'Recent chats' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }));
+    expect(screen.getByRole('complementary', { name: 'Recent chats' })).toBeInTheDocument();
+    const [settingsButton] = await screen.findAllByRole('button', { name: 'Settings' });
+    if (settingsButton === undefined) throw new Error('Expected settings button');
+    fireEvent.click(settingsButton);
+    expect(screen.getByRole('complementary', { name: 'Recent chats' })).toBeInTheDocument();
   });
 
   it('highlights New Chat, New Agent, and Settings when selected', async () => {
@@ -720,6 +736,9 @@ describe('SidebarLayout', () => {
             onClick={() => shell.selectLibraryAgent({ isMutable: false, agentId: 'support-id', agentName: 'support' })}
           >
             Try support
+          </button>
+          <button type="button" onClick={() => shell.openHistorySession({ sessionId: 'hist-1', isMutable: false })}>
+            Open history session
           </button>
         </>
       );
@@ -751,6 +770,13 @@ describe('SidebarLayout', () => {
     expect(newChat).toHaveAttribute('aria-current', 'page');
     expect(newAgent).not.toHaveAttribute('aria-current');
 
+    fireEvent.click(screen.getByRole('button', { name: 'Open history session' }));
+    expect(newChat).not.toHaveAttribute('aria-current');
+    expect(newAgent).not.toHaveAttribute('aria-current');
+
+    fireEvent.click(newChat);
+    expect(newChat).toHaveAttribute('aria-current', 'page');
+
     fireEvent.click(screen.getByRole('button', { name: 'Try support' }));
     expect(newChat).not.toHaveAttribute('aria-current');
     expect(newAgent).not.toHaveAttribute('aria-current');
@@ -761,11 +787,9 @@ describe('SidebarLayout', () => {
     expect(selectedNewAgent).toHaveAttribute('aria-current', 'page');
     expect(deselectedNewChat).not.toHaveAttribute('aria-current');
     const config = await screen.findByRole('dialog', { name: 'Agent Config' });
-    const chatColumn = config.nextElementSibling;
-    expect(config).toHaveClass('md:max-w-140', 'md:flex-1', '2xl:max-w-150', 'border-r');
-    expect(chatColumn).not.toBeNull();
+    expect(screen.getByRole('separator', { name: 'Resize agent config' })).toBeInTheDocument();
     expect(config.querySelector('header')).toHaveClass('min-h-14');
-    expect(chatColumn?.querySelector('header')).toHaveClass('min-h-14');
+    expect(screen.getByRole('button', { name: 'Save Agent' }).closest('header')).toHaveClass('min-h-14');
     expect(screen.queryByRole('button', { name: 'Agent config' })).not.toBeInTheDocument();
 
     const [settingsButton] = await screen.findAllByRole('button', { name: 'Settings' });
@@ -796,7 +820,7 @@ describe('SidebarLayout', () => {
     );
 
     expect(await screen.findAllByRole('button', { name: 'Settings' })).toHaveLength(1);
-    expect(await screen.findAllByRole('button', { name: 'Agents' })).not.toHaveLength(0);
+    expect(await screen.findAllByRole('button', { name: /^Agents/ })).not.toHaveLength(0);
     const [themeButton] = screen.getAllByRole('button', { name: /Switch to (light|dark) theme/ });
     if (themeButton === undefined) {
       throw new Error('Expected theme toggle');
@@ -836,6 +860,7 @@ describe('SidebarLayout', () => {
               data: {
                 sandbox: { enabled: true, environments: { enabled: true } },
                 skill: { enabled: true },
+                autoModelRouting: { status: 'not_supported' },
                 sessionSharing: tenantSessionSharing,
                 settings: allSettingsSections(false),
               },

@@ -57,7 +57,7 @@ Open a feature request in the issue tracker, or upvote an existing request that 
 
 Source development (`pnpm install`, `pnpm dev`, `pnpm standalone:dev`, `pnpm build`) is supported on **macOS, Linux, and Windows via WSL2**. Native Windows (PowerShell / cmd) is not supported at this time.
 
-- **Node.js 22.14+** (see [`.nvmrc`](.nvmrc); pnpm 11.16 needs 22.13+, and `better-sqlite3` v13 needs Node-API 10)
+- **Node.js 24+** (see [`.nvmrc`](.nvmrc))
 - **pnpm** (version pinned via `packageManager` in [`package.json`](package.json); `corepack enable` handles it)
 - **Docker** - only needed for Postgres/Redis dev infra, the smoke test, and local SDK generation (maintainers). Fork contributors do not generate the SDK.
 
@@ -103,9 +103,10 @@ Terminal 1 - start Postgres (`:5432`) and Redis (`:6379`):
 pnpm dev:infra
 ```
 
-Terminal 2:
+Terminal 2 (distributed mode needs a service key; generate one once):
 
 ```bash
+echo "TRUEFORGE_API_KEY=$(openssl rand -hex 32)" >> packages/trueforge/.env
 pnpm dev
 ```
 
@@ -163,13 +164,15 @@ See [`packages/trueforge/.env.example`](packages/trueforge/.env.example) for eve
 
 ### Migrations
 
-Migrations run on server startup. To run Postgres migrations without starting HTTP:
+`pnpm dev` does not apply Postgres migrations on startup, so a shared database is never migrated by accident. Run them explicitly:
 
 ```bash
-pnpm --filter @truefoundry/trueforge migrate
+pnpm migrate
 ```
 
-That script sets `STANDALONE=false` and uses `POSTGRES_*` from `packages/trueforge/.env`. It will not run in standalone mode (SQLite migrations happen on boot instead).
+That script sets `STANDALONE=false`, uses `DATABASE_URL` / `POSTGRES_*` from `packages/trueforge/.env`, and prints the target database before migrating. `pnpm dev` logs pending migrations without applying them.
+
+Outside development (`pnpm start`, Docker, Helm) the server applies Postgres migrations on startup. SQLite (`pnpm standalone:dev`) always migrates on boot; `pnpm migrate` does not support it.
 
 ## Workspace scripts
 
@@ -180,6 +183,7 @@ Workspace tasks go through `package.json` scripts - if a repeatable workflow is 
 | `pnpm standalone:dev` / `pnpm dev`                   | Local UI + API (see modes above)                      |
 | `pnpm standalone:dev:no-watch` / `pnpm dev:no-watch` | Same, but the server does not restart on file changes |
 | `pnpm dev:server:ui`                                 | Packed UI + watched API (no Vite)                     |
+| `pnpm migrate`                                       | Apply pending Postgres migrations                     |
 | `pnpm build`                                         | Build all packages                                    |
 | `pnpm test` / `pnpm typecheck`                       | Workspace checks                                      |
 | `pnpm lint` / `pnpm format`                          | ESLint (with fixes) / Prettier                        |

@@ -3,30 +3,46 @@
 import {
   lazy,
   Suspense,
+  useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentPropsWithoutRef,
   type ReactNode,
   type Ref,
 } from 'react';
+import { createPortal } from 'react-dom';
+import { Group, Panel, Separator } from 'react-resizable-panels';
 
-import { useAui } from '../assistant-ui.js';
+import { useAui, useAuiState } from '../assistant-ui.js';
 import { DesktopOnlyNotice } from '../atoms/DesktopOnlyNotice.js';
-import { auiButtonClass, sidebarRailButtonClassName } from '../atoms/lib/buttonClasses.js';
+import {
+  auiButtonClass,
+  shellHoverClassName,
+  shellNavSelectedClassName,
+  shellRailSelectedClassName,
+  sidebarButtonRadiusClassName,
+  sidebarCompactNavButtonClassName,
+} from '../atoms/lib/buttonClasses.js';
 import { cn } from '../atoms/lib/cn.js';
+import { themePortalRoot } from '../atoms/lib/themePortalRoot.js';
 import { useIsMobile } from '../atoms/lib/useIsMobile.js';
 import { NamedAgentHeaderLabel } from '../atoms/NamedAgentHeaderLabel.js';
 import { PageHeader } from '../atoms/PageHeader.js';
+import { ShellLink } from '../atoms/primitives/ShellLink.js';
 import { Spinner } from '../atoms/primitives/Spinner.js';
+import { RailTooltip } from '../atoms/primitives/Tooltip.js';
 import { ShellActions } from '../atoms/ShellActions.js';
 import { AgentConfigDrawerContainer } from '../containers/AgentConfigDrawerContainer.js';
+import { useSessionArtifactsVisible } from '../containers/SessionArtifactsContainer.js';
 import { Thread } from '../containers/Thread.js';
 import { ThreadListContainer } from '../containers/ThreadListContainer.js';
 import { FilePreviewProvider, useFilePreview } from '../filePreview/FilePreviewContext.js';
 import { useChatHeaderContentVisible } from '../hooks/useChatChromeActionsVisible.js';
 import { Icon } from '../icons/Icon.js';
-import { shellIsCreateAgent, useOptionalShellMode, type ShellMode } from '../server/ShellModeContext.js';
+import { shellIsCreateAgent, useOptionalShellMode } from '../server/ShellModeContext.js';
 import { resolveBrandChrome, useBrandName } from '../theme/brand.js';
 import { useSlot } from '../theme/SlotsProvider.js';
 import { useBrand } from '../theme/ThemeProvider.js';
@@ -35,58 +51,191 @@ const TruefoundrySettingsBuilder = lazy(() => import('../containers/SettingsBuil
 const SchedulesPage = lazy(() =>
   import('../atoms/schedules/SchedulesPage.js').then(m => ({ default: m.SchedulesPage })),
 );
-const EnvironmentsPage = lazy(() =>
-  import('../atoms/environments/EnvironmentsPage.js').then(m => ({ default: m.EnvironmentsPage })),
+/** Logomark slot — same h-5 w-5 in expanded and collapsed. */
+const brandLogoClassName = 'h-5 w-5 shrink-0 object-contain';
+/** Labeled sidebar with nav + chat history: 256px. */
+const railExpandedWidthClassName = 'w-64';
+/** Equal L/R padding around icon column — see `.aui-sidebar-rail-collapsed`. */
+const railCollapsedWidthClassName = 'aui-sidebar-rail-collapsed';
+const mobileDrawerWidthClassName = 'w-80';
+const recentHistoryPanelId = 'aui-recent-chat-history';
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'aui-sidebar-collapsed';
+/** Outer chrome behind the padded shell (rail + inset gutter). */
+const shellChromeBgClassName = 'bg-primary-bg';
+/** Main pane surface inside the padded shell. */
+const shellSurfaceBgClassName = 'bg-card-bg';
+
+const sidebarNavButtonClassName = cn(
+  sidebarButtonRadiusClassName,
+  'h-8 w-full !justify-start px-2.5 text-sm leading-5 font-normal text-sidebar-text shadow-none',
+  shellHoverClassName,
 );
 
-const brandLogoClassName = 'h-5 w-5 max-w-40 shrink-0 object-contain';
-const brandLogoExpandedClassName = 'h-5 max-w-40 shrink-0 object-contain';
-const railWidthClassName = 'w-20';
-const mobileDrawerWidthClassName = 'w-80';
-
-const railActionButtonClassName = cn(sidebarRailButtonClassName, 'text-sidebar-text');
-
-const railSelectedClassName =
-  'bg-primary-button-bg font-medium text-primary-button-text hover:bg-primary-button-hover hover:text-primary-button-text';
-
-function isRecentHistoryVisible({ overlayOpen, mode }: { overlayOpen: boolean; mode?: ShellMode }): boolean {
-  return !overlayOpen && mode?.status === 'active' && !mode.isCreateAgent;
+function readSidebarCollapsed(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
-function RecentChatsAside() {
-  const preview = useFilePreview();
-  if (preview.presentation === 'full') return null;
-  return (
-    <aside
-      aria-label="Recent chats"
-      className="hidden min-h-0 w-64 shrink-0 border-r border-border bg-sidebar-bg md:flex"
+function writeSidebarCollapsed(collapsed: boolean): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
+
+/** Collapsed-rail Chat History: flyout to the right with list + filter (keeps the rail collapsed). */
+function CollapsedChatHistoryButton({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}): ReactNode {
+  const shell = useOptionalShellMode();
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const panelId = useId();
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    const update = () => {
+      const rect = buttonRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setPos({ top: rect.top, left: rect.right + 8 });
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      onOpenChange(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      onOpenChange(false);
+      buttonRef.current?.focus();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open, onOpenChange]);
+
+  const toggleOpen = () => {
+    shell?.setSettingsOpen(false);
+    shell?.setLibraryOpen(false);
+    shell?.setSessionsOpen(false);
+    shell?.setSchedulesOpen(false);
+    onOpenChange(!open);
+  };
+
+  const trigger = (
+    <button
+      ref={buttonRef}
+      type="button"
+      aria-label="Open chat history"
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      aria-controls={open ? panelId : undefined}
+      className={auiButtonClass({
+        variant: 'ghost',
+        className: cn(sidebarCompactNavButtonClassName, open && shellRailSelectedClassName),
+      })}
+      onClick={toggleOpen}
     >
-      <ThreadListContainer variant="recent-history" />
-    </aside>
+      <Icon name="message-square-text" />
+    </button>
+  );
+
+  const panel =
+    open && pos != null
+      ? createPortal(
+          <div
+            ref={panelRef}
+            id={panelId}
+            role="dialog"
+            aria-label="Chat History"
+            style={{ top: pos.top, left: pos.left }}
+            className="aui-collapsed-chat-history-popover aui-popup-enter fixed z-[200] flex flex-col overflow-hidden border border-border bg-card-bg text-text-primary"
+            onMouseDown={event => event.stopPropagation()}
+          >
+            <ThreadListContainer variant="recent-history" onThreadOpen={() => onOpenChange(false)} />
+          </div>,
+          themePortalRoot(buttonRef.current),
+        )
+      : null;
+
+  return (
+    <>
+      {open ? trigger : <RailTooltip content="Chat History">{trigger}</RailTooltip>}
+      {panel}
+    </>
   );
 }
 
-function SidebarNav(): ReactNode {
+function SidebarNav({ compact = false }: { compact?: boolean }): ReactNode {
   const aui = useAui();
   const shell = useOptionalShellMode();
   const AgentsLibraryButton = useSlot('AgentsLibraryButton');
   const SessionsBrowserButton = useSlot('SessionsBrowserButton');
   const SchedulesButton = useSlot('SchedulesButton');
-  const EnvironmentsButton = useSlot('EnvironmentsButton');
+  const ArtifactsButton = useSlot('ArtifactsButton');
+  // Owned here so New Chat / New Agent stay unselected while the collapsed history flyout is open.
+  const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
+  // Expanding unmounts the flyout without its outside-click closer — clear so selection and reopen stay correct.
+  useEffect(() => {
+    if (!compact) setChatHistoryOpen(false);
+  }, [compact]);
   const showNewActions = shell?.isNewChatEnabled !== false;
   const overlayOpen =
     shell?.settingsOpen === true ||
     shell?.libraryOpen === true ||
     shell?.sessionsOpen === true ||
     shell?.schedulesOpen === true ||
-    shell?.environmentsOpen === true;
+    shell?.artifactsOpen === true;
   const mode = shell?.mode;
+  // Match history-row active: main thread is a persisted session (has remoteId).
+  const viewingHistorySession = useAuiState(s => {
+    const mainId = s.threads.mainThreadId;
+    const mainItem = s.threads.threadItems.find(item => item.id === mainId);
+    return (mainItem?.remoteId ?? s.threadListItem.remoteId) != null;
+  });
+  const onPersistedChat = viewingHistorySession || shell?.pendingSessionId != null;
+  // Only the collapsed flyout counts — ignore stale open state while expanded.
+  const historyFlyoutOpen = compact && chatHistoryOpen;
   const newChatSelected =
     !overlayOpen &&
+    !historyFlyoutOpen &&
+    !onPersistedChat &&
     mode?.status === 'active' &&
     !mode.isCreateAgent &&
     shell?.historyAgentFilter?.intent !== 'try-agent';
-  const newAgentSelected = !overlayOpen && mode != null && shellIsCreateAgent(mode);
+  // Mirror New Chat: leave New Agent when a persisted history session is active.
+  const newAgentSelected =
+    !overlayOpen && !historyFlyoutOpen && !onPersistedChat && mode != null && shellIsCreateAgent(mode);
 
   const handleNewChat = () => {
     shell?.setLibraryOpen(false);
@@ -97,7 +246,7 @@ function SidebarNav(): ReactNode {
     }
     shell?.setSettingsOpen(false);
     shell?.setSchedulesOpen(false);
-    shell?.setEnvironmentsOpen(false);
+    shell?.setArtifactsOpen(false);
     void Promise.resolve(aui.threads().switchToNewThread()).catch(() => undefined);
   };
 
@@ -109,84 +258,198 @@ function SidebarNav(): ReactNode {
     }
   };
 
+  const navButtonClass = compact ? sidebarCompactNavButtonClassName : sidebarNavButtonClassName;
+  const selectedClass = compact ? shellRailSelectedClassName : shellNavSelectedClassName;
+
+  const newChatButton = (
+    <ShellLink
+      place={{ type: 'root' }}
+      aria-label="Start new chat"
+      aria-current={newChatSelected ? 'page' : undefined}
+      className={auiButtonClass({
+        variant: 'ghost',
+        className: cn(navButtonClass, newChatSelected && selectedClass),
+      })}
+      onNavigate={handleNewChat}
+    >
+      <Icon name="square-pen" />
+      {compact ? null : <span className="truncate">New Chat</span>}
+    </ShellLink>
+  );
+
+  const newAgentButton = (
+    <ShellLink
+      place={{ type: 'buildAgent' }}
+      aria-label="Start new agent"
+      aria-current={newAgentSelected ? 'page' : undefined}
+      className={auiButtonClass({
+        variant: 'ghost',
+        className: cn(navButtonClass, newAgentSelected && selectedClass),
+      })}
+      onNavigate={handleNewAgent}
+    >
+      <Icon name="message-ai-3-line" />
+      {compact ? null : <span className="truncate">New Agent</span>}
+    </ShellLink>
+  );
+
   return (
-    <nav className="flex min-h-0 flex-1 flex-col items-center gap-1 p-1" aria-label="Sidebar">
-      {showNewActions ? (
-        <button
-          type="button"
-          aria-label="Start new chat"
-          title="New chat"
-          aria-current={newChatSelected ? 'page' : undefined}
-          className={auiButtonClass({
-            variant: 'ghost',
-            className: cn(railActionButtonClassName, newChatSelected && railSelectedClassName),
-          })}
-          onClick={handleNewChat}
-        >
-          <Icon name="square-pen" size={14} />
-          <span className="text-center">New Chat</span>
-        </button>
-      ) : null}
+    <nav
+      className={cn('flex shrink-0 flex-col gap-1', compact ? 'items-center' : 'items-stretch')}
+      aria-label="Sidebar"
+    >
+      {showNewActions ? compact ? <RailTooltip content="New chat">{newChatButton}</RailTooltip> : newChatButton : null}
       {showNewActions && shell?.isComposerEnabled ? (
-        <button
-          type="button"
-          aria-label="Start new agent"
-          title="New Agent"
-          aria-current={newAgentSelected ? 'page' : undefined}
-          className={auiButtonClass({
-            variant: 'ghost',
-            className: cn(railActionButtonClassName, newAgentSelected && railSelectedClassName),
-          })}
-          onClick={handleNewAgent}
-        >
-          <Icon name="agent-2" size={14} />
-          <span className="text-center whitespace-nowrap">Build Agent</span>
-        </button>
+        compact ? (
+          <RailTooltip content="New Agent">{newAgentButton}</RailTooltip>
+        ) : (
+          newAgentButton
+        )
       ) : null}
-      <AgentsLibraryButton compact />
-      <SessionsBrowserButton compact />
-      <SchedulesButton compact />
-      <EnvironmentsButton compact />
+      <AgentsLibraryButton compact={compact} />
+      <SessionsBrowserButton compact={compact} />
+      <SchedulesButton compact={compact} />
+      <ArtifactsButton compact={compact} />
+      {compact ? <CollapsedChatHistoryButton open={chatHistoryOpen} onOpenChange={setChatHistoryOpen} /> : null}
     </nav>
   );
 }
 
-/** Desktop icon+label rail (brand, nav, footer actions). */
+function SidebarRecentHistory(): ReactNode {
+  return (
+    <aside
+      id={recentHistoryPanelId}
+      aria-label="Recent chats"
+      tabIndex={-1}
+      // No separator — 1rem gap above the section label instead.
+      className="flex min-h-0 min-w-0 flex-1 flex-col pt-4 outline-none"
+    >
+      <ThreadListContainer variant="recent-history" />
+    </aside>
+  );
+}
+
+/** Collapsed brand control: same h-5 w-5 logomark slot as expanded; expand icon on hover/focus. */
+function CollapsedRailExpandButton({ onExpand }: { onExpand: () => void }): ReactNode {
+  const brand = useBrand();
+  const chrome = resolveBrandChrome(brand);
+  const BrandLogo = useSlot('BrandLogo');
+  const [showExpand, setShowExpand] = useState(false);
+
+  return (
+    <button
+      type="button"
+      aria-label="Expand sidebar"
+      className={cn(
+        'flex size-5 shrink-0 items-center justify-center rounded-md text-sidebar-text',
+        shellHoverClassName,
+        'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus-ring',
+      )}
+      onClick={onExpand}
+      onMouseEnter={() => setShowExpand(true)}
+      onMouseLeave={() => setShowExpand(false)}
+      onFocus={() => setShowExpand(true)}
+      onBlur={() => setShowExpand(false)}
+    >
+      {showExpand ? (
+        <Icon name="panel-left-open" className="size-3.5" />
+      ) : (
+        <BrandLogo linked={false} variant={chrome.collapsedVariant} className={brandLogoClassName} />
+      )}
+    </button>
+  );
+}
+
+/** Desktop labeled / icon rail (brand, nav, optional chat history, footer). */
 function SidebarRail({
   className,
   railRef,
+  collapsed,
+  onCollapsedChange,
   ...dialogProps
 }: {
   className?: string;
   railRef?: Ref<HTMLElement>;
+  collapsed: boolean;
+  onCollapsedChange: (collapsed: boolean) => void;
 } & Omit<ComponentPropsWithoutRef<'aside'>, 'children' | 'className'>): ReactNode {
   const brand = useBrand();
   const chrome = resolveBrandChrome(brand);
+  const brandName = useBrandName();
   const BrandLogo = useSlot('BrandLogo');
   const UserAvatar = useSlot('UserAvatar');
 
   return (
     <aside
       ref={railRef}
+      data-slot="aui_app-rail"
+      data-collapsed={collapsed ? 'true' : 'false'}
       className={cn(
-        railWidthClassName,
-        'flex min-h-0 shrink-0 flex-col border-r border-border bg-sidebar-bg',
+        collapsed ? railCollapsedWidthClassName : railExpandedWidthClassName,
+        // Clip labels when collapsed so the icon column stays fixed.
+        'flex min-h-0 shrink-0 flex-col overflow-x-hidden text-sidebar-text',
+        shellChromeBgClassName,
         className,
       )}
       {...dialogProps}
     >
-      <div className="flex h-14 w-full shrink-0 items-center justify-center text-text-primary">
-        <BrandLogo variant={chrome.collapsedVariant} className={brandLogoClassName} />
+      {/* Expanded: pr-3 matches footer/history so collapse lines up with filter, ages, settings. */}
+      <div className={cn('flex shrink-0 flex-col pt-1.5', collapsed ? 'px-1.5' : 'pl-1.5 pr-3')}>
+        <div
+          className={cn(
+            'flex h-14 w-full shrink-0 items-center text-text-primary',
+            // Collapsed: center the logomark; expanded: start-aligned with title + collapse.
+            collapsed ? 'justify-center' : 'gap-2 pl-2.5',
+          )}
+        >
+          {collapsed ? (
+            <CollapsedRailExpandButton onExpand={() => onCollapsedChange(false)} />
+          ) : (
+            <>
+              {/* Same h-5 w-5 logomark as collapsed; name/title beside it when expanded. */}
+              <BrandLogo variant={chrome.collapsedVariant} className={brandLogoClassName} />
+              {brandName != null && (chrome.showTitle || chrome.expandedVariant === 'logo') ? (
+                <span className="min-w-0 flex-1 truncate text-sm font-semibold">{brandName}</span>
+              ) : (
+                <span className="min-w-0 flex-1" />
+              )}
+              <button
+                type="button"
+                aria-label="Collapse sidebar"
+                title="Collapse sidebar"
+                className={auiButtonClass({
+                  variant: 'ghost',
+                  size: 'icon',
+                  className: cn('size-7 shrink-0 text-sidebar-text', shellHoverClassName),
+                })}
+                onClick={() => onCollapsedChange(true)}
+              >
+                <Icon name="panel-left-close" className="size-3.5" />
+              </button>
+            </>
+          )}
+        </div>
       </div>
-      <SidebarNav />
-      <footer className="flex shrink-0 flex-col items-center border-border p-2">
-        <ShellActions labeled className="flex-col" />
-        <UserAvatar labeled className="mt-2 py-1.5" />
-      </footer>
+      {/* Collapsed keeps px-2 for the 3.125rem icon column; expanded px-3 matches footer. */}
+      <div className={cn('flex min-h-0 flex-1 flex-col pt-1', collapsed ? 'px-2' : 'px-3')}>
+        <SidebarNav compact={collapsed} />
+        {collapsed ? null : <SidebarRecentHistory />}
+      </div>
+      {collapsed ? (
+        <footer className="flex shrink-0 flex-col items-center gap-1 px-2 pt-2 pb-2">
+          <ShellActions iconOnly showDocs={false} />
+          <UserAvatar iconOnly />
+        </footer>
+      ) : (
+        // No top rule; pb matches `.aui-shell-card-inset` (0.5rem) so the row aligns with the main pane.
+        <footer className="flex shrink-0 items-center gap-2 px-3 pt-2 pb-2">
+          <UserAvatar className="max-w-none flex-1 flex-row items-center justify-start gap-2 [&_span]:text-left [&_span]:text-xs" />
+          <ShellActions showDocs={false} />
+        </footer>
+      )}
     </aside>
   );
 }
-
 /** Claude-style mobile side drawer: branding, New Chat + Agents, history, footer actions. */
 function MobileNavDrawer({ drawerRef, onClose }: { drawerRef: Ref<HTMLElement>; onClose: () => void }): ReactNode {
   const brand = useBrand();
@@ -203,12 +466,12 @@ function MobileNavDrawer({ drawerRef, onClose }: { drawerRef: Ref<HTMLElement>; 
       tabIndex={-1}
       className={cn(
         mobileDrawerWidthClassName,
-        'absolute inset-y-0 left-0 z-10 flex min-h-0 flex-col border-r border-border bg-sidebar-bg shadow-lg outline-none md:hidden',
+        'aui-mobile-nav-drawer absolute inset-y-0 left-0 z-10 flex min-h-0 flex-col border-r border-border bg-sidebar-bg shadow-lg outline-none md:hidden',
       )}
     >
       <div className="flex h-14 w-full shrink-0 items-center gap-2 border-b border-border px-3 text-text-primary">
-        <BrandLogo variant={chrome.expandedVariant} className={brandLogoExpandedClassName} />
-        {chrome.showTitle && brandName != null ? (
+        <BrandLogo variant={chrome.collapsedVariant} className={brandLogoClassName} />
+        {brandName != null && (chrome.showTitle || chrome.expandedVariant === 'logo') ? (
           <span className="min-w-0 flex-1 truncate text-sm font-semibold">{brandName}</span>
         ) : (
           <span className="min-w-0 flex-1" />
@@ -226,7 +489,7 @@ function MobileNavDrawer({ drawerRef, onClose }: { drawerRef: Ref<HTMLElement>; 
         <ThreadListContainer variant="mobile-drawer" onThreadOpen={onClose} />
       </div>
       <footer className="flex shrink-0 items-center justify-around gap-1 border-t border-border p-2 text-sidebar-text">
-        {/* `contents` lets Docs / Theme / Settings share this row with the avatar. */}
+        {/* `contents` lets Theme / Settings share this row with the avatar. */}
         <ShellActions labeled onAction={onClose} className="contents" />
         <UserAvatar labeled />
       </footer>
@@ -234,18 +497,22 @@ function MobileNavDrawer({ drawerRef, onClose }: { drawerRef: Ref<HTMLElement>; 
   );
 }
 
-export function SidebarLayout({ className }: { className?: string }) {
+function SidebarLayoutBody({ className }: { className?: string }) {
   const shell = useOptionalShellMode();
   const isMobile = useIsMobile();
   const AgentDetailsPage = useSlot('AgentDetailsPage');
   const AgentsLibrary = useSlot('AgentsLibrary');
   const SessionsPage = useSlot('SessionsPage');
+  const ArtifactsPage = useSlot('ArtifactsPage');
   const ShareChatButton = useSlot('ShareChatButton');
+  const SessionArtifactsToggleButton = useSlot('SessionArtifactsToggleButton');
   const ResetAgentBuilderButton = useSlot('ResetAgentBuilderButton');
   const ClearChatButton = useSlot('ClearChatButton');
   const SaveAgentButton = useSlot('SaveAgentButton');
+  const AgentUnsavedChangesStatus = useSlot('AgentUnsavedChangesStatus');
   const SelectAgentEmptyState = useSlot('SelectAgentEmptyState');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
@@ -256,18 +523,24 @@ export function SidebarLayout({ className }: { className?: string }) {
   const libraryListOpen = libraryOpen && shell?.libraryAgentId == null;
   const sessionsOpen = shell?.sessionsOpen === true;
   const schedulesOpen = shell?.schedulesOpen === true;
-  const environmentsOpen = shell?.environmentsOpen === true;
-  const overlayOpen = settingsOpen || libraryOpen || sessionsOpen || schedulesOpen || environmentsOpen;
+  const artifactsOpen = shell?.artifactsOpen === true;
+  const overlayOpen = settingsOpen || libraryOpen || sessionsOpen || schedulesOpen || artifactsOpen;
   const isCreateAgent = shell != null && shellIsCreateAgent(shell.mode);
-  // Build Agent, Sessions, Schedules, and Environments are desktop-only; keep the URL and show a notice.
+  // Build Agent, Sessions, Schedules, and Artifacts are desktop-only; keep the URL and show a notice.
   const showDesktopOnlyNotice =
-    isMobile && (sessionsOpen || schedulesOpen || environmentsOpen || (isCreateAgent && !settingsOpen && !libraryOpen));
+    isMobile && (sessionsOpen || schedulesOpen || artifactsOpen || (isCreateAgent && !settingsOpen && !libraryOpen));
   const showAgentConfig = isCreateAgent && !overlayOpen && !isMobile;
-  const showRecentHistory = isRecentHistoryVisible({ overlayOpen, mode: shell?.mode });
   const hasChatHeaderContent = useChatHeaderContentVisible();
+  const artifactsVisible = useSessionArtifactsVisible();
+  const filePreviewOpen = useFilePreview().target != null;
+  const chatSideColumnOpen = artifactsVisible || filePreviewOpen;
   // Agents / Settings own a page header — put the hamburger there instead of a second top bar.
   const inlineMobileNav = isMobile && (settingsOpen || libraryListOpen);
   const closeMobileNav = () => setMobileNavOpen(false);
+  const handleSidebarCollapsedChange = useCallback((collapsed: boolean) => {
+    setSidebarCollapsed(collapsed);
+    writeSidebarCollapsed(collapsed);
+  }, []);
   const mobileNavButton = (
     <button
       ref={menuBtnRef}
@@ -285,6 +558,8 @@ export function SidebarLayout({ className }: { className?: string }) {
     if (!mobileNavOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      // Nested top-layer dialogs (e.g. chat history search) own Escape first.
+      if (document.querySelector('dialog[open]') != null) return;
       // Capture + stop so Settings / Agents / Agent Details Escape handlers do not steal this.
       event.stopImmediatePropagation();
       setMobileNavOpen(false);
@@ -308,120 +583,187 @@ export function SidebarLayout({ className }: { className?: string }) {
     }
   }, [mobileNavOpen]);
 
-  return (
-    <div className={cn('relative flex h-full min-h-0 w-full min-w-0', className)}>
-      <SidebarRail className="hidden md:flex" />
+  const chatColumn = (
+    <div className={cn('flex h-full min-h-0 min-w-0 flex-1 flex-col', shellSurfaceBgClassName)}>
+      {inlineMobileNav ? null : (
+        <PageHeader
+          className={cn(
+            shellSurfaceBgClassName,
+            // Desktop: hide when settings/idle or the thread header has nothing to show
+            // (empty untitled draft). Mobile still needs the menu button.
+            // Builder mode keeps New Agent and its actions beside the persistent config.
+            (overlayOpen || isIdle || !hasChatHeaderContent || showDesktopOnlyNotice) && 'md:hidden',
+          )}
+          start={mobileNavButton}
+          title={!overlayOpen && !showDesktopOnlyNotice ? <NamedAgentHeaderLabel /> : null}
+          end={
+            !overlayOpen && !showDesktopOnlyNotice ? (
+              <>
+                <AgentUnsavedChangesStatus />
+                <ResetAgentBuilderButton />
+                <SessionArtifactsToggleButton />
+                <ShareChatButton />
+                <ClearChatButton />
+                <SaveAgentButton />
+              </>
+            ) : null
+          }
+        />
+      )}
 
-      {showAgentConfig ? (
-        <aside
-          role="dialog"
-          aria-label="Agent Config"
-          className="absolute inset-y-0 left-0 z-20 w-full max-w-sm border-r border-border shadow-xl md:static md:z-auto md:max-w-140 md:flex-1 md:shadow-none 2xl:max-w-150"
+      <div ref={mainRef} data-slot="aui_main-pane" className="relative min-h-0 min-w-0 flex-1">
+        <div
+          key={
+            settingsOpen
+              ? 'settings'
+              : showDesktopOnlyNotice
+                ? 'desktop-only'
+                : sessionsOpen
+                  ? 'sessions'
+                  : libraryOpen && shell?.libraryAgentId != null
+                    ? `agent:${shell.libraryAgentId}`
+                    : libraryOpen
+                      ? 'library'
+                      : schedulesOpen
+                        ? 'schedules'
+                        : isIdle
+                          ? 'idle'
+                          : 'thread'
+          }
+          className="h-full min-h-0 motion-safe:animate-in motion-safe:fade-in motion-safe:duration-150 motion-reduce:animate-none"
         >
-          <AgentConfigDrawerContainer />
-        </aside>
-      ) : null}
-
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-primary-bg">
-        {/* Desktop keeps shell chrome in the rail footer (always mounted, including
-            when visually hidden on small screens so host action-slot state persists).
-            Mobile reaches theme/settings via the nav drawer. */}
-        {inlineMobileNav ? null : (
-          <PageHeader
-            className={cn(
-              'bg-topbar-bg',
-              // Desktop: hide when settings/idle or the thread header has nothing to show
-              // (empty untitled draft). Mobile still needs the menu button.
-              // Builder mode keeps New Agent and its actions beside the persistent config.
-              (overlayOpen || isIdle || !hasChatHeaderContent || showDesktopOnlyNotice) && 'md:hidden',
-            )}
-            start={mobileNavButton}
-            title={!overlayOpen && !showDesktopOnlyNotice ? <NamedAgentHeaderLabel /> : null}
-            end={
-              !overlayOpen && !showDesktopOnlyNotice ? (
-                <>
-                  <ResetAgentBuilderButton />
-                  <ShareChatButton />
-                  <ClearChatButton />
-                  <SaveAgentButton />
-                </>
-              ) : null
-            }
-          />
-        )}
-
-        <FilePreviewProvider>
-          <div className="flex min-h-0 min-w-0 flex-1">
-            {showRecentHistory ? <RecentChatsAside /> : null}
-
-            <div ref={mainRef} className="min-h-0 min-w-0 flex-1">
-              {settingsOpen ? (
-                <Suspense
-                  fallback={
-                    <div
-                      className="flex h-full items-center justify-center"
-                      role="status"
-                      aria-live="polite"
-                      aria-busy="true"
-                    >
-                      <Spinner size={28} className="text-text-primary" />
-                      <span className="sr-only">Loading</span>
-                    </div>
-                  }
+          {settingsOpen ? (
+            <Suspense
+              fallback={
+                <div
+                  className="flex h-full items-center justify-center"
+                  role="status"
+                  aria-live="polite"
+                  aria-busy="true"
                 >
-                  <TruefoundrySettingsBuilder {...(inlineMobileNav ? { headerStart: mobileNavButton } : {})} />
-                </Suspense>
-              ) : showDesktopOnlyNotice ? (
-                <DesktopOnlyNotice />
-              ) : sessionsOpen ? (
-                <SessionsPage />
-              ) : libraryOpen && shell?.libraryAgentId != null ? (
-                <AgentDetailsPage key={shell.libraryAgentId} agentId={shell.libraryAgentId} />
-              ) : libraryOpen ? (
-                <AgentsLibrary
-                  onSelectAgent={closeMobileNav}
-                  {...(inlineMobileNav ? { headerStart: mobileNavButton } : {})}
+                  <Spinner size={28} className="text-text-primary" />
+                  <span className="sr-only">Loading</span>
+                </div>
+              }
+            >
+              <TruefoundrySettingsBuilder {...(inlineMobileNav ? { headerStart: mobileNavButton } : {})} />
+            </Suspense>
+          ) : showDesktopOnlyNotice ? (
+            <DesktopOnlyNotice />
+          ) : sessionsOpen ? (
+            <SessionsPage />
+          ) : libraryOpen && shell?.libraryAgentId != null ? (
+            <AgentDetailsPage key={shell.libraryAgentId} agentId={shell.libraryAgentId} />
+          ) : libraryOpen ? (
+            <AgentsLibrary
+              onSelectAgent={closeMobileNav}
+              {...(inlineMobileNav ? { headerStart: mobileNavButton } : {})}
+            />
+          ) : schedulesOpen ? (
+            <Suspense
+              fallback={
+                <div
+                  className="flex h-full items-center justify-center"
+                  role="status"
+                  aria-live="polite"
+                  aria-busy="true"
+                >
+                  <Spinner size={28} className="text-text-primary" />
+                  <span className="sr-only">Loading</span>
+                </div>
+              }
+            >
+              <SchedulesPage />
+            </Suspense>
+          ) : artifactsOpen ? (
+            <Suspense
+              fallback={
+                <div
+                  className="flex h-full items-center justify-center"
+                  role="status"
+                  aria-live="polite"
+                  aria-busy="true"
+                >
+                  <Spinner size={28} className="text-text-primary" />
+                  <span className="sr-only">Loading</span>
+                </div>
+              }
+            >
+              <ArtifactsPage />
+            </Suspense>
+          ) : isIdle ? (
+            <SelectAgentEmptyState />
+          ) : (
+            <Thread />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className={cn('relative flex h-full min-h-0 w-full min-w-0', shellChromeBgClassName, className)}>
+      <SidebarRail
+        className="hidden md:flex"
+        collapsed={sidebarCollapsed}
+        onCollapsedChange={handleSidebarCollapsedChange}
+      />
+
+      {/* Desktop: 0.5rem inset on top/right/bottom; flush to the sidebar on the left. */}
+      <div className={cn('aui-shell-card-inset flex min-h-0 min-w-0 flex-1 flex-col', shellChromeBgClassName)}>
+        <div
+          className={cn(
+            // Soft left-cast + ambient shadow so the pane reads raised above the rail.
+            'relative z-[1] flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:rounded-2xl md:border md:border-border md:shadow-[-0.25rem_0_1.25rem_color-mix(in_oklab,var(--shadow-color)_7%,transparent),0_0.0625rem_0.375rem_color-mix(in_oklab,var(--shadow-color)_3.5%,transparent)]',
+            shellSurfaceBgClassName,
+          )}
+        >
+          {/* Keep chat under one keyed Panel so entering/leaving New Agent does not remount Thread. */}
+          <Group
+            id="agent-config-split"
+            orientation="horizontal"
+            className="min-h-0 min-w-0 flex-1"
+            resizeTargetMinimumSize={{ coarse: 24, fine: 11 }}
+          >
+            {showAgentConfig ? (
+              <Panel
+                key="agent-config"
+                id="agent-config"
+                defaultSize="40%"
+                minSize="22%"
+                maxSize={chatSideColumnOpen ? '35%' : '50%'}
+                className="min-h-0"
+              >
+                <aside role="dialog" aria-label="Agent Config" className="flex h-full min-h-0 w-full flex-col">
+                  <AgentConfigDrawerContainer />
+                </aside>
+              </Panel>
+            ) : null}
+            {showAgentConfig ? (
+              <Separator
+                key="agent-config-resizer"
+                id="agent-config-resizer"
+                aria-label="Resize agent config"
+                className="group/resizer relative z-30 w-0 cursor-col-resize focus-visible:outline-none"
+              >
+                <div aria-hidden className="absolute inset-y-0 -left-1.25 w-2.75" />
+                <div
+                  aria-hidden
+                  className="absolute inset-y-0 left-0 w-px bg-border transition-colors group-hover/resizer:bg-primary-button-bg group-focus-visible/resizer:bg-primary-button-bg group-focus-visible/resizer:shadow-[0_0_0_0.0625rem_var(--focus-ring)]"
                 />
-              ) : schedulesOpen ? (
-                <Suspense
-                  fallback={
-                    <div
-                      className="flex h-full items-center justify-center"
-                      role="status"
-                      aria-live="polite"
-                      aria-busy="true"
-                    >
-                      <Spinner size={28} className="text-text-primary" />
-                      <span className="sr-only">Loading</span>
-                    </div>
-                  }
-                >
-                  <SchedulesPage />
-                </Suspense>
-              ) : environmentsOpen ? (
-                <Suspense
-                  fallback={
-                    <div
-                      className="flex h-full items-center justify-center"
-                      role="status"
-                      aria-live="polite"
-                      aria-busy="true"
-                    >
-                      <Spinner size={28} className="text-text-primary" />
-                      <span className="sr-only">Loading</span>
-                    </div>
-                  }
-                >
-                  <EnvironmentsPage />
-                </Suspense>
-              ) : isIdle ? (
-                <SelectAgentEmptyState />
-              ) : (
-                <Thread />
-              )}
-            </div>
-          </div>
-        </FilePreviewProvider>
+              </Separator>
+            ) : null}
+            <Panel
+              key="agent-builder-chat"
+              id="agent-builder-chat"
+              defaultSize={showAgentConfig ? '60%' : '100%'}
+              minSize="30%"
+              className="min-h-0"
+            >
+              {chatColumn}
+            </Panel>
+          </Group>
+        </div>
       </div>
 
       {mobileNavOpen ? (
@@ -429,12 +771,20 @@ export function SidebarLayout({ className }: { className?: string }) {
           <button
             type="button"
             aria-label="Close navigation backdrop"
-            className="absolute inset-0 z-[9] cursor-pointer bg-[var(--overlay)] md:hidden"
+            className="aui-mobile-nav-backdrop absolute inset-0 z-[9] cursor-pointer bg-[var(--overlay)] md:hidden"
             onClick={closeMobileNav}
           />
           <MobileNavDrawer drawerRef={dialogRef} onClose={closeMobileNav} />
         </>
       ) : null}
     </div>
+  );
+}
+
+export function SidebarLayout({ className }: { className?: string }) {
+  return (
+    <FilePreviewProvider>
+      <SidebarLayoutBody className={className} />
+    </FilePreviewProvider>
   );
 }

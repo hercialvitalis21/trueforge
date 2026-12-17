@@ -15,6 +15,7 @@ import { McpServerWithAuthStore } from '../../../src/db/McpServerWithAuthStore';
 import { migrateSqliteToLatest } from '../../../src/db/migrateSqlite';
 import { SqliteAccessControlStore } from '../../../src/db/sqlite/access-control-store/SqliteAccessControlStore';
 import { SqliteAgentStore } from '../../../src/db/sqlite/agent-store/SqliteAgentStore';
+import { SqliteArtifactStore } from '../../../src/db/sqlite/artifact-store/SqliteArtifactStore';
 import { createSqliteDb } from '../../../src/db/sqlite/client';
 import { SqliteConfigurationStore } from '../../../src/db/sqlite/configuration-store/SqliteConfigurationStore';
 import { SqliteMcpServerStore } from '../../../src/db/sqlite/mcp-server-store/SqliteMcpServerStore';
@@ -32,6 +33,7 @@ import { ActiveTurnRegistry } from '../../../src/runtime/activeTurns';
 import { EventSubscriptionRegistry } from '../../../src/runtime/event-subscription';
 import { ListSessionGrantsResponseSchema } from '../../../src/schemas/sessionGrant';
 import type { User } from '../../../src/schemas/user';
+import { noModelRouting } from '../modelRoutingHelpers';
 
 const TENANT = 'default';
 const SESSION_ID = 'shared-session';
@@ -102,6 +104,7 @@ function buildApp(input: { db: Kysely<Database>; sessionStore: SqliteSessionStor
   app.route(
     '/',
     createTurnsRouter({
+      resolveModelRouting: noModelRouting,
       accessControlStore,
       activeTurns: new ActiveTurnRegistry({ logger }),
       authorizer: new TrueForgeAuthorizer(),
@@ -123,6 +126,7 @@ function buildApp(input: { db: Kysely<Database>; sessionStore: SqliteSessionStor
           skillStore: new SqliteSkillStore(db),
           sandboxProviderStore: new SqliteSandboxProviderStore(db),
           webSearchProviderStore: new SqliteWebSearchProviderStore(db),
+          configurationStore: new SqliteConfigurationStore(db),
           memory: undefined,
         }),
       sandboxEnvironmentStore: new SqliteSandboxEnvironmentStore(db),
@@ -134,8 +138,10 @@ function buildApp(input: { db: Kysely<Database>; sessionStore: SqliteSessionStor
   app.route(
     '/',
     createSessionsRouter({
+      resolveModelRouting: noModelRouting,
       accessControlStore,
       activeTurns: new ActiveTurnRegistry({ logger }),
+      artifactStore: new SqliteArtifactStore(db),
       authorizer: new TrueForgeAuthorizer(),
       logger,
       redis: createClient(),
@@ -178,7 +184,10 @@ describe('session grants API', () => {
       created_by_subject: { subject_id: 'owner', subject_type: 'user', subject_display_name: 'Owner' },
       agent: {
         type: 'inline',
-        spec: AgentSpecSchema.parse({ model: { name: 'test-provider/test-model' }, instructions: 'test' }),
+        spec: AgentSpecSchema.parse({
+          model: { type: 'fixed', name: 'test-provider/test-model' },
+          instructions: 'test',
+        }),
       },
       custom: null,
       metadata: {},
@@ -233,18 +242,9 @@ describe('session grants API', () => {
 
       expect(response.status).toBe(200);
       const { data } = ListSessionGrantsResponseSchema.parse(await response.json());
-      const grantedBy = { subject_id: 'owner', subject_type: 'user', subject_display_name: 'owner' };
       expect(data).toEqual([
-        {
-          subject: { subject_type: 'user', subject_id: 'alice' },
-          granted_by_subject: grantedBy,
-          created_at: expect.any(String),
-        },
-        {
-          subject: { subject_type: 'user', subject_id: 'bob' },
-          granted_by_subject: grantedBy,
-          created_at: expect.any(String),
-        },
+        { subject: { subject_type: 'user', subject_id: 'alice' }, created_at: expect.any(String) },
+        { subject: { subject_type: 'user', subject_id: 'bob' }, created_at: expect.any(String) },
       ]);
     });
 

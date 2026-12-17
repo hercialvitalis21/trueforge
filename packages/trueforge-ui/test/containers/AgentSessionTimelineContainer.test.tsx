@@ -184,13 +184,42 @@ describe('AgentSessionTimelineContainer', () => {
     expect(container.querySelector('[data-slot="agent-session-metrics-sticky"]')).toHaveClass(
       'sticky',
       'top-0',
-      'bg-primary-bg',
+      'bg-card-bg',
     );
     expect(container.querySelector('[data-slot="aui_thread-viewport"]')).toHaveClass('overflow-visible');
     fireEvent.click(screen.getByRole('button', { name: 'timeline turns=1' }));
     await waitFor(() => {
       expect(scrollIntoView).toHaveBeenCalled();
     });
+  });
+
+  it('keeps the scroll container mounted when events refresh for the same session', async () => {
+    const server = createMockAgentUIServer();
+    const overrides = { AgentSessionEventTimeline: () => null };
+    const renderWith = (items: SessionEventItem[]) => (
+      <SlotsProvider overrides={overrides}>
+        <ServerProvider server={server}>
+          <AgentSessionTimelineContainer sessionId="sess-1" events={items} />
+        </ServerProvider>
+      </SlotsProvider>
+    );
+
+    const { container, rerender } = render(renderWith(groupingEvents));
+    await screen.findByText('turn one response');
+    const scrollEl = container.querySelector('[data-slot="agent-session-scroll"]');
+    expect(scrollEl).not.toBeNull();
+
+    const refreshed = groupingEvents.map(item =>
+      item.event.type === 'model.message' && item.event.id === 'turn-1-model'
+        ? { ...item, event: { ...item.event, content: 'updated one response' } }
+        : item,
+    );
+    rerender(renderWith(refreshed));
+
+    // Same DOM node means no skeleton swap, so scrollTop is preserved.
+    expect(container.querySelector('[data-slot="agent-session-scroll"]')).toBe(scrollEl);
+    await screen.findByText('updated one response');
+    expect(container.querySelector('[data-slot="agent-session-scroll"]')).toBe(scrollEl);
   });
 
   it('renders a running tip with partial events and an incomplete banner', async () => {

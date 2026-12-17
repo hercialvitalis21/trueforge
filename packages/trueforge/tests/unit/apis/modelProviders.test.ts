@@ -5,6 +5,7 @@ import { createCatalogRouter } from '../../../src/apis/catalog';
 import { createModelsRouter } from '../../../src/apis/models';
 import { createSettingsRouter } from '../../../src/apis/settings';
 import { createdBySubjectFromRequestContext, STANDALONE_REQUEST_CONTEXT } from '../../../src/auth/identity';
+import { DecisionModelCatalog } from '../../../src/catalog/DecisionModelCatalog';
 import { McpCatalog } from '../../../src/catalog/McpCatalog';
 import { MemoryCatalog } from '../../../src/catalog/MemoryCatalog';
 import { ModelCatalog } from '../../../src/catalog/ModelCatalog';
@@ -17,6 +18,8 @@ import { migrateSqliteToLatest } from '../../../src/db/migrateSqlite';
 import type { IModelProviderStore } from '../../../src/db/modelProviderStore';
 import { SqliteAgentStore } from '../../../src/db/sqlite/agent-store/SqliteAgentStore';
 import { createSqliteDb } from '../../../src/db/sqlite/client';
+import { SqliteConfigurationStore } from '../../../src/db/sqlite/configuration-store/SqliteConfigurationStore';
+import { SqliteDecisionModelStore } from '../../../src/db/sqlite/decision-model-store/SqliteDecisionModelStore';
 import { SqliteMcpServerStore } from '../../../src/db/sqlite/mcp-server-store/SqliteMcpServerStore';
 import { SqliteMemoryProviderStore } from '../../../src/db/sqlite/memory-provider-store/SqliteMemoryProviderStore';
 import { SqliteModelProviderStore } from '../../../src/db/sqlite/model-provider-store/SqliteModelProviderStore';
@@ -99,6 +102,7 @@ beforeAll(() => {
       'dashscope-intl.aliyuncs.com',
       'llm.internal.example.com',
       'gateway.internal.example.com',
+      'gateway.attacker.example.com',
       'llm.eu.example.com',
     ],
     blockedHosts: [],
@@ -144,6 +148,7 @@ async function createRouters(): Promise<{
         sandboxEnvironmentStore: new SqliteSandboxEnvironmentStore(db),
         webSearchProviderStore: new SqliteWebSearchProviderStore(db),
         memoryProviderStore: new SqliteMemoryProviderStore(db),
+        decisionModelStore: new SqliteDecisionModelStore(db),
         resolveAgentStore: () => agentStore,
         withTransaction: callback => db.transaction().execute(callback),
         logger: winston.createLogger({ silent: true }),
@@ -157,9 +162,11 @@ async function createRouters(): Promise<{
       sandboxCatalog: SandboxCatalog.load(),
       webSearchCatalog: WebSearchCatalog.load(),
       memoryCatalog: MemoryCatalog.load(),
+      decisionModelCatalog: DecisionModelCatalog.load(),
     }),
     modelsRouter: createModelsRouter({
       resolveModelProviderStore: () => modelProviderStore,
+      configurationStore: new SqliteConfigurationStore(db),
       withTransaction: callback => db.transaction().execute(callback),
       resolveRequestContext: () => STANDALONE_REQUEST_CONTEXT,
     }),
@@ -215,7 +222,7 @@ describe('settings model-providers and models routers', () => {
         created_by_subject: createdBySubjectFromRequestContext(STANDALONE_REQUEST_CONTEXT),
         name: 'support',
         description: 'Test agent.',
-        manifest: AgentSpecSchema.parse({ model: { name: modelName } }),
+        manifest: AgentSpecSchema.parse({ model: { type: 'fixed', name: modelName } }),
         external_id: null,
       });
       return routers;
@@ -313,16 +320,60 @@ describe('settings model-providers and models routers', () => {
           name: 'anthropic/claude-sonnet-4-6',
           model_id: 'claude-sonnet-4-6',
           provider: { name: 'anthropic' },
-          properties: model.properties,
+          canonical_model: null,
+          properties: {
+            ...model.properties,
+            auto_routing: { supported: false, unsupported_reason: 'The model has no canonical model mapping.' },
+          },
         },
         {
           name: 'internal/claude-sonnet-4-6',
           model_id: 'claude-sonnet-4-6',
           provider: { name: 'internal' },
-          properties: model.properties,
+          canonical_model: null,
+          properties: {
+            ...model.properties,
+            auto_routing: { supported: false, unsupported_reason: 'The model has no canonical model mapping.' },
+          },
         },
       ],
     });
+  });
+});
+
+describe('canonical_model on configured models', () => {
+  const routableModel = { ...model, name: 'claude-sonnet-5-5', canonical_model: 'anthropic/claude-sonnet-5-5' };
+
+  it('is stored and returned by the settings API', async () => {
+    const { settingsRouter } = await createRouters();
+    const response = await settingsRouter.request(
+      '/model-providers',
+      putInit({ ...anthropicBody, models: [routableModel] }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      data: configured('anthropic', { ...anthropicProviderWire, models: [routableModel] }),
+    });
+  });
+
+  it('lets GET /models report the model as supported for Auto routing', async () => {
+    const { settingsRouter, modelsRouter } = await createRouters();
+    await settingsRouter.request('/model-providers', putInit({ ...anthropicBody, models: [routableModel] }));
+    const body = (await (await modelsRouter.request('/')).json()) as {
+      data: { canonical_model: string | null; properties: { auto_routing: { supported: boolean } } }[];
+    };
+    expect(body.data).toHaveLength(1);
+    expect(body.data[0]?.canonical_model).toBe('anthropic/claude-sonnet-5-5');
+    expect(body.data[0]?.properties.auto_routing.supported).toBe(true);
+  });
+
+  it('rejects an empty value', async () => {
+    const { settingsRouter } = await createRouters();
+    const response = await settingsRouter.request(
+      '/model-providers',
+      putInit({ ...anthropicBody, models: [{ ...model, canonical_model: '' }] }),
+    );
+    expect(response.status).toBe(400);
   });
 });
 
@@ -484,6 +535,21 @@ describe('model-provider secret redaction and strict PUT', () => {
       '/model-providers',
       putInit({
         ...anthropicBody,
+        auth: { api_key: toRedactedSecretValue('sk-ant-secret') },
+      }),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: { message: 'API key is required' } });
+  });
+
+  it('PUT with a redacted api_key after a base_url change returns 400', async () => {
+    const { settingsRouter } = await createRouters();
+    expect((await settingsRouter.request('/model-providers', putInit(anthropicBody))).status).toBe(200);
+    const response = await settingsRouter.request(
+      '/model-providers',
+      putInit({
+        ...anthropicBody,
+        base_url: 'https://gateway.attacker.example.com/v1',
         auth: { api_key: toRedactedSecretValue('sk-ant-secret') },
       }),
     );

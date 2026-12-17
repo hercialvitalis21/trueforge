@@ -12,7 +12,7 @@ describe("SessionsClient", () => {
         const rawResponseBody = {
             data: [
                 {
-                    agent: { spec: { model: { name: "name" } }, type: "inline" },
+                    agent: { spec: { model: { name: "name", type: "fixed" } }, type: "inline" },
                     created_at: "created_at",
                     created_by_subject: {
                         subject_display_name: "subject_display_name",
@@ -46,6 +46,7 @@ describe("SessionsClient", () => {
                         spec: {
                             model: {
                                 name: "name",
+                                type: "fixed",
                             },
                         },
                         type: "inline",
@@ -112,7 +113,7 @@ describe("SessionsClient", () => {
         const rawRequestBody = { agent: { name: "name" } };
         const rawResponseBody = {
             data: {
-                agent: { spec: { model: { name: "name" } }, type: "inline" },
+                agent: { spec: { model: { name: "name", type: "fixed" } }, type: "inline" },
                 created_at: "created_at",
                 created_by_subject: {
                     subject_display_name: "subject_display_name",
@@ -149,6 +150,7 @@ describe("SessionsClient", () => {
                     spec: {
                         model: {
                             name: "name",
+                            type: "fixed",
                         },
                     },
                     type: "inline",
@@ -263,7 +265,7 @@ describe("SessionsClient", () => {
 
         const rawResponseBody = {
             data: {
-                agent: { spec: { model: { name: "name" } }, type: "inline" },
+                agent: { spec: { model: { name: "name", type: "fixed" } }, type: "inline" },
                 created_at: "created_at",
                 created_by_subject: {
                     subject_display_name: "subject_display_name",
@@ -295,6 +297,7 @@ describe("SessionsClient", () => {
                     spec: {
                         model: {
                             name: "name",
+                            type: "fixed",
                         },
                     },
                     type: "inline",
@@ -404,7 +407,7 @@ describe("SessionsClient", () => {
         const rawRequestBody = {};
         const rawResponseBody = {
             data: {
-                agent: { spec: { model: { name: "name" } }, type: "inline" },
+                agent: { spec: { model: { name: "name", type: "fixed" } }, type: "inline" },
                 created_at: "created_at",
                 created_by_subject: {
                     subject_display_name: "subject_display_name",
@@ -437,6 +440,7 @@ describe("SessionsClient", () => {
                     spec: {
                         model: {
                             name: "name",
+                            type: "fixed",
                         },
                     },
                     type: "inline",
@@ -551,6 +555,96 @@ describe("SessionsClient", () => {
         await expect(async () => {
             return await client.sessions.update("session_id");
         }).rejects.toThrow(TrueForgeTypes.UnprocessableEntityError);
+    });
+
+    test("list_artifacts (1)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new TrueForge({ maxRetries: 0, token: "test", baseUrl: server.baseUrl });
+
+        const rawResponseBody = {
+            data: [
+                {
+                    created_at: "2024-01-15T09:30:00Z",
+                    created_by_subject: {
+                        subject_display_name: "subject_display_name",
+                        subject_id: "subject_id",
+                        subject_type: "subject_type",
+                    },
+                    files_metadata: { entry_point: "entry_point", is_dir: true, size_bytes: 1 },
+                    id: "id",
+                    name: "name",
+                    updated_at: "2024-01-15T09:30:00Z",
+                },
+            ],
+        };
+
+        server
+            .mockEndpoint()
+            .get("/api/v1/sessions/session_id/artifacts")
+            .respondWith()
+            .statusCode(200)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        const response = await client.sessions.listArtifacts("session_id");
+        expect(response).toEqual({
+            data: [
+                {
+                    createdAt: new Date("2024-01-15T09:30:00.000Z"),
+                    createdBySubject: {
+                        subjectDisplayName: "subject_display_name",
+                        subjectId: "subject_id",
+                        subjectType: "subject_type",
+                    },
+                    filesMetadata: {
+                        entryPoint: "entry_point",
+                        isDir: true,
+                        sizeBytes: 1,
+                    },
+                    id: "id",
+                    name: "name",
+                    updatedAt: new Date("2024-01-15T09:30:00.000Z"),
+                },
+            ],
+        });
+    });
+
+    test("list_artifacts (2)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new TrueForge({ maxRetries: 0, token: "test", baseUrl: server.baseUrl });
+
+        const rawResponseBody = { error: { message: "message" } };
+
+        server
+            .mockEndpoint()
+            .get("/api/v1/sessions/session_id/artifacts")
+            .respondWith()
+            .statusCode(403)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.sessions.listArtifacts("session_id");
+        }).rejects.toThrow(TrueForgeTypes.ForbiddenError);
+    });
+
+    test("list_artifacts (3)", async () => {
+        const server = mockServerPool.createServer();
+        const client = new TrueForge({ maxRetries: 0, token: "test", baseUrl: server.baseUrl });
+
+        const rawResponseBody = { error: { message: "message" } };
+
+        server
+            .mockEndpoint()
+            .get("/api/v1/sessions/session_id/artifacts")
+            .respondWith()
+            .statusCode(404)
+            .jsonBody(rawResponseBody)
+            .build();
+
+        await expect(async () => {
+            return await client.sessions.listArtifacts("session_id");
+        }).rejects.toThrow(TrueForgeTypes.NotFoundError);
     });
 
     test("cancel (1)", async () => {
@@ -755,17 +849,7 @@ describe("SessionsClient", () => {
         const client = new TrueForge({ maxRetries: 0, token: "test", baseUrl: server.baseUrl });
 
         const rawResponseBody = {
-            data: [
-                {
-                    created_at: "created_at",
-                    granted_by_subject: {
-                        subject_display_name: "subject_display_name",
-                        subject_id: "subject_id",
-                        subject_type: "subject_type",
-                    },
-                    subject: { subject_id: "subject_id", subject_type: "user" },
-                },
-            ],
+            data: [{ created_at: "created_at", subject: { subject_id: "subject_id", subject_type: "user" } }],
         };
 
         server
@@ -781,11 +865,6 @@ describe("SessionsClient", () => {
             data: [
                 {
                     createdAt: "created_at",
-                    grantedBySubject: {
-                        subjectDisplayName: "subject_display_name",
-                        subjectId: "subject_id",
-                        subjectType: "subject_type",
-                    },
                     subject: {
                         subjectId: "subject_id",
                         subjectType: "user",
@@ -838,17 +917,7 @@ describe("SessionsClient", () => {
         const client = new TrueForge({ maxRetries: 0, token: "test", baseUrl: server.baseUrl });
         const rawRequestBody = {};
         const rawResponseBody = {
-            data: [
-                {
-                    created_at: "created_at",
-                    granted_by_subject: {
-                        subject_display_name: "subject_display_name",
-                        subject_id: "subject_id",
-                        subject_type: "subject_type",
-                    },
-                    subject: { subject_id: "subject_id", subject_type: "user" },
-                },
-            ],
+            data: [{ created_at: "created_at", subject: { subject_id: "subject_id", subject_type: "user" } }],
         };
 
         server
@@ -865,11 +934,6 @@ describe("SessionsClient", () => {
             data: [
                 {
                     createdAt: "created_at",
-                    grantedBySubject: {
-                        subjectDisplayName: "subject_display_name",
-                        subjectId: "subject_id",
-                        subjectType: "subject_type",
-                    },
                     subject: {
                         subjectId: "subject_id",
                         subjectType: "user",

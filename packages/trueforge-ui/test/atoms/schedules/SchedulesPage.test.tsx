@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SchedulesPage } from '@/atoms/schedules/SchedulesPage.js';
 import { ToasterProvider } from '@/containers/ToasterContainer.js';
+import { resolveRoutesConfig } from '@/routing/paths.js';
+import { ResolvedRoutesProvider } from '@/routing/ResolvedRoutesContext.js';
+import { useServerQueryClient } from '@/server/queryClient.js';
+import { queryKeys } from '@/server/queryKeys.js';
 import { ServerProvider } from '@/server/ServerContext.js';
+import { ShellModeProvider } from '@/server/ShellModeContext.js';
 import type {
   AgentUIServer,
   ListPermissionsResponse,
@@ -13,7 +18,7 @@ import type {
   ScheduleRun,
   ScheduleServer,
 } from '@/server/types.js';
-import { createMockAgentUIServer } from '../../server/mockServer.js';
+import { createMockAgentSessionsServer, createMockAgentUIServer } from '../../server/mockServer.js';
 
 const sampleSchedules: Schedule[] = [
   {
@@ -68,7 +73,7 @@ function renderPage(
   overrides: Partial<ScheduleServer> = {},
   listImpl?: ScheduleServer['listSchedules'],
   searchAgents?: AgentUIServer['searchAgents'],
-  options: { agentId?: string; permissions?: PermissionsServer } = {},
+  options: { agentId?: string; permissions?: PermissionsServer; withRoutes?: boolean } = {},
 ) {
   const scheduleServer: ScheduleServer = {
     listSchedules: vi.fn(
@@ -89,13 +94,23 @@ function renderPage(
     searchAgents: searchAgents ?? vi.fn(async () => ({ data: [{ name: 'demo-agent', agentId: 'demo-agent' }] })),
     schedules: scheduleServer,
     ...(options.permissions == null ? {} : { permissions: options.permissions }),
+    ...(options.withRoutes ? { sessions: createMockAgentSessionsServer() } : {}),
   });
-  render(
+  const page = (
     <ServerProvider server={server}>
       <ToasterProvider>
         <SchedulesPage {...(options.agentId == null ? {} : { agentId: options.agentId })} />
       </ToasterProvider>
-    </ServerProvider>,
+    </ServerProvider>
+  );
+  if (!options.withRoutes) {
+    render(page);
+    return { scheduleServer, searchAgents: server.searchAgents };
+  }
+  render(
+    <ResolvedRoutesProvider routes={resolveRoutesConfig()}>
+      <ShellModeProvider>{page}</ShellModeProvider>
+    </ResolvedRoutesProvider>,
   );
   return { scheduleServer, searchAgents: server.searchAgents };
 }
@@ -117,9 +132,36 @@ describe('SchedulesPage', () => {
     expect(within(scheduleNameCell).getByText('demo-agent')).toBeInTheDocument();
     expect(screen.getByText('—')).toBeInTheDocument();
     expect(screen.getByText('Showing 1')).toBeInTheDocument();
-    expect(scheduleServer.listSchedules).toHaveBeenCalledWith(expect.objectContaining({ limit: 10 }));
+    expect(scheduleServer.listSchedules).toHaveBeenCalledWith(expect.objectContaining({ limit: 25 }));
     // Agent catalog loads only when the filter opens (infinite scroll), not on mount.
     expect(searchAgents).not.toHaveBeenCalled();
+  });
+
+  it('sorts the loaded page by schedule name and status', async () => {
+    const base = sampleSchedules[0];
+    if (base == null) throw new Error('expected a sample schedule');
+    const schedules: Schedule[] = [
+      { ...base, id: 's-zulu', name: 'zulu-job', status: 'paused' },
+      { ...base, id: 's-alpha', name: 'alpha-job', status: 'paused' },
+      { ...base, id: 's-mike', name: 'mike-job', status: 'active' },
+    ];
+    renderPage(schedules);
+    await screen.findByText('zulu-job');
+
+    const rowNames = () =>
+      screen
+        .getAllByRole('row')
+        .slice(1)
+        .map(
+          row => schedules.find(schedule => row.querySelector('td')?.textContent?.includes(schedule.name))?.name ?? '',
+        );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule Name' }));
+    expect(rowNames()).toEqual(['alpha-job', 'mike-job', 'zulu-job']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Status' }));
+    expect(rowNames()).toEqual(['mike-job', 'zulu-job', 'alpha-job']);
+    expect(screen.getByRole('columnheader', { name: 'Status' })).toHaveAttribute('aria-sort', 'ascending');
   });
 
   it('shows a friendly load error instead of raw fetch failures', async () => {
@@ -144,7 +186,7 @@ describe('SchedulesPage', () => {
     });
 
     expect(await screen.findByRole('button', { name: 'New Schedule' })).toBeDisabled();
-    expect(await screen.findByRole('button', { name: 'Run now daily-digest' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Run daily-digest' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Actions for daily-digest' }));
     await waitFor(() => {
       expect(screen.getByRole('menuitem', { name: 'Edit' })).toBeDisabled();
@@ -171,7 +213,7 @@ describe('SchedulesPage', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'New Schedule' })).toBeEnabled();
     });
-    expect(screen.getByRole('button', { name: 'Run now daily-digest' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Run daily-digest' })).toBeDisabled();
   });
 
   it('leaves Create enabled for All agents and gates USE when a specific agent is selected', async () => {
@@ -207,7 +249,7 @@ describe('SchedulesPage', () => {
 
     await waitFor(() => {
       expect(scheduleServer.listSchedules).toHaveBeenCalledWith(
-        expect.objectContaining({ agentIds: ['demo-agent'], limit: 10 }),
+        expect.objectContaining({ agentIds: ['demo-agent'], limit: 25 }),
       );
     });
     expect(screen.queryByRole('heading', { name: 'Agent Schedules' })).not.toBeInTheDocument();
@@ -240,15 +282,43 @@ describe('SchedulesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
 
     await waitFor(() => {
-      expect(listSchedules).toHaveBeenLastCalledWith(expect.objectContaining({ pageToken: 'page-2', limit: 10 }));
+      expect(listSchedules).toHaveBeenLastCalledWith(expect.objectContaining({ pageToken: 'page-2', limit: 25 }));
     });
     expect(await screen.findByText('weekly-digest')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Previous page' })).toBeEnabled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
     await waitFor(() => {
-      expect(listSchedules).toHaveBeenLastCalledWith(expect.objectContaining({ pageToken: 'page-1', limit: 10 }));
+      expect(listSchedules).toHaveBeenLastCalledWith(expect.objectContaining({ pageToken: 'page-1', limit: 25 }));
     });
+  });
+
+  it('does not apply the previous page cursor while a new page size is loading', async () => {
+    let resolveSized: (page: { data: Schedule[] }) => void = () => undefined;
+    const listSchedules = vi.fn(async (params: { limit?: number; pageToken?: string }) => {
+      if (params.limit === 10) {
+        return new Promise<{ data: Schedule[] }>(resolve => {
+          resolveSized = resolve;
+        });
+      }
+      return { data: sampleSchedules, nextPageToken: 'page-2' };
+    });
+    renderPage(sampleSchedules, {}, listSchedules);
+
+    expect(await screen.findByText('daily-digest')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '10' }));
+
+    const nextPage = screen.getByRole('button', { name: 'Next page' });
+    expect(nextPage).toBeDisabled();
+    fireEvent.click(nextPage);
+
+    await act(async () => {
+      resolveSized({ data: sampleSchedules });
+    });
+    expect(listSchedules.mock.calls.some(([params]) => params?.limit === 10 && params.pageToken === 'page-2')).toBe(
+      false,
+    );
   });
 
   it('ignores run history returned for a stale schedules page', async () => {
@@ -296,7 +366,7 @@ describe('SchedulesPage', () => {
 
     await waitFor(() => {
       expect(scheduleServer.listSchedules).toHaveBeenCalledWith(
-        expect.objectContaining({ agentIds: ['demo-agent'], limit: 10 }),
+        expect.objectContaining({ agentIds: ['demo-agent'], limit: 25 }),
       );
     });
     expect(new URL(window.location.href).searchParams.get('agent')).toBe('demo-agent');
@@ -320,7 +390,7 @@ describe('SchedulesPage', () => {
 
     await waitFor(() => {
       expect(scheduleServer.listSchedules).toHaveBeenCalledWith(
-        expect.objectContaining({ agentIds: ['demo-agent'], limit: 10 }),
+        expect.objectContaining({ agentIds: ['demo-agent'], limit: 25 }),
       );
     });
     expect(screen.getByPlaceholderText('Search schedules by name')).toHaveValue('daily');
@@ -348,6 +418,36 @@ describe('SchedulesPage', () => {
     expect(screen.getByPlaceholderText('Search schedules by name')).toHaveValue('daily-digest');
     expect(scheduleServer.getSchedule).toHaveBeenCalledWith({ id: 's1' });
     expect(scheduleServer.listSchedules).not.toHaveBeenCalled();
+  });
+
+  it('hides the previous pinned schedule while the next one loads', async () => {
+    window.history.replaceState(null, '', '/schedules?scheduleId=s1');
+    const current = sampleSchedules[0];
+    if (current === undefined) throw new Error('expected sample schedule');
+    const next: Schedule = { ...current, id: 's2', name: 'weekly-digest' };
+    let resolveNext: (schedule: Schedule) => void = () => undefined;
+    renderPage([], {
+      getSchedule: vi.fn(async ({ id }: { id: string }) => {
+        if (id === 's2') {
+          return new Promise<Schedule>(resolve => {
+            resolveNext = resolve;
+          });
+        }
+        return current;
+      }),
+    });
+
+    expect(await screen.findByText('daily-digest')).toBeInTheDocument();
+    window.history.pushState(null, '', '/schedules?scheduleId=s2');
+    fireEvent(window, new PopStateEvent('popstate'));
+
+    expect(screen.queryByText('daily-digest')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Actions for daily-digest' })).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveNext(next);
+    });
+    expect(await screen.findByText('weekly-digest')).toBeInTheDocument();
   });
 
   it('fills the search box from the pinned schedule when the URL has no name', async () => {
@@ -428,7 +528,7 @@ describe('SchedulesPage', () => {
 
     await waitFor(() => {
       expect(scheduleServer.listSchedules).toHaveBeenCalledWith(
-        expect.objectContaining({ agentIds: ['demo-agent'], limit: 10 }),
+        expect.objectContaining({ agentIds: ['demo-agent'], limit: 25 }),
       );
     });
     expect(new URL(window.location.href).searchParams.get('scheduleId')).toBeNull();
@@ -499,6 +599,37 @@ describe('SchedulesPage', () => {
     expect(await screen.findByText('Reason: The agent service rejected the scheduled run.')).toBeInTheDocument();
   });
 
+  it('keeps host params on the new-tab href of a run session chip', async () => {
+    window.history.replaceState(null, '', '/schedules?theme=dark');
+    renderPage(
+      sampleSchedules,
+      {
+        listScheduleRuns: vi.fn(async (): Promise<ScheduleRun[]> => [
+          {
+            id: 'run-ok',
+            scheduleId: 's1',
+            name: 'manual-abc',
+            scheduledFor: '2024-06-02T10:00:00.000Z',
+            status: 'triggered',
+            triggeredAt: '2024-06-02T10:00:01.000Z',
+            triggeredBy: 'alice',
+            sessionId: 'sess-1',
+          },
+        ]),
+      },
+      undefined,
+      undefined,
+      { withRoutes: true },
+    );
+
+    const chip = await screen.findByRole('link', { name: /Open session for/ });
+    const href = new URL(chip.getAttribute('href') ?? '', 'http://localhost');
+    expect(href.pathname).toBe('/sessions');
+    expect(href.searchParams.get('theme')).toBe('dark');
+    expect(href.searchParams.get('sessionId')).toBe('sess-1');
+    expect(href.searchParams.get('view')).toBe('sessions');
+  });
+
   it('runs a schedule now from the table actions', async () => {
     const createScheduleRun = vi.fn(async () => ({
       id: 'run-manual',
@@ -525,7 +656,7 @@ describe('SchedulesPage', () => {
       ]);
     const { scheduleServer } = renderPage(sampleSchedules, { createScheduleRun, listScheduleRuns });
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Run now daily-digest' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Run daily-digest' }));
 
     await waitFor(() => {
       expect(createScheduleRun).toHaveBeenCalledWith({ scheduleId: 's1' });
@@ -558,6 +689,87 @@ describe('SchedulesPage', () => {
     });
   });
 
+  it('reuses the cached schedules list on remount within stale time', async () => {
+    const listSchedules = vi.fn(async () => ({ data: sampleSchedules }));
+    const scheduleServer: ScheduleServer = {
+      listSchedules,
+      getSchedule: vi.fn(),
+      createSchedule: vi.fn(),
+      updateSchedule: vi.fn(),
+      deleteSchedule: vi.fn(),
+      listScheduleRuns: vi.fn(async () => []),
+      createScheduleRun: vi.fn(),
+    };
+    const server = createMockAgentUIServer({
+      searchAgents: vi.fn(async () => ({ data: [] })),
+      schedules: scheduleServer,
+    });
+
+    function Harness({ showPage }: { showPage: boolean }) {
+      return (
+        <ServerProvider server={server}>
+          <ToasterProvider>{showPage ? <SchedulesPage /> : null}</ToasterProvider>
+        </ServerProvider>
+      );
+    }
+
+    const { rerender } = render(<Harness showPage />);
+    await waitFor(() => {
+      expect(screen.getByText('daily-digest')).toBeInTheDocument();
+    });
+    expect(listSchedules).toHaveBeenCalledTimes(1);
+
+    rerender(<Harness showPage={false} />);
+    expect(screen.queryByText('daily-digest')).not.toBeInTheDocument();
+
+    rerender(<Harness showPage />);
+    await waitFor(() => {
+      expect(screen.getByText('daily-digest')).toBeInTheDocument();
+    });
+    expect(listSchedules).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks the library schedule summary stale after a schedule is deleted', async () => {
+    const scheduleServer: ScheduleServer = {
+      listSchedules: vi.fn(async () => ({ data: sampleSchedules })),
+      getSchedule: vi.fn(),
+      createSchedule: vi.fn(),
+      updateSchedule: vi.fn(),
+      deleteSchedule: vi.fn(),
+      listScheduleRuns: vi.fn(async () => []),
+      createScheduleRun: vi.fn(),
+    };
+    let queryClient: ReturnType<typeof useServerQueryClient> | undefined;
+    function Capture() {
+      queryClient = useServerQueryClient();
+      return <SchedulesPage />;
+    }
+    render(
+      <ServerProvider
+        server={createMockAgentUIServer({
+          searchAgents: vi.fn(async () => ({ data: [] })),
+          schedules: scheduleServer,
+        })}
+      >
+        <ToasterProvider>
+          <Capture />
+        </ToasterProvider>
+      </ServerProvider>,
+    );
+    if (queryClient == null) throw new Error('query client missing');
+    const client = queryClient;
+    const summaryKey = queryKeys.schedules.forAgents(['demo-agent']);
+    await client.fetchQuery({ queryKey: summaryKey, queryFn: async () => [] });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Actions for daily-digest' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(client.getQueryState(summaryKey)?.isInvalidated).toBe(true);
+    });
+  });
+
   it('toasts when pause or delete fails', async () => {
     const updateSchedule = vi.fn(async () => {
       throw new Error('pause failed');
@@ -577,6 +789,41 @@ describe('SchedulesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
     expect(await screen.findByText('delete failed')).toBeInTheDocument();
+  });
+
+  it('keeps a failed run list as an error instead of an empty success', async () => {
+    const listScheduleRuns = vi.fn(async () => {
+      throw new Error('runs down');
+    });
+    let queryClient: ReturnType<typeof useServerQueryClient> | undefined;
+    function Capture() {
+      queryClient = useServerQueryClient();
+      return <SchedulesPage />;
+    }
+    render(
+      <ServerProvider
+        server={createMockAgentUIServer({
+          searchAgents: vi.fn(async () => ({ data: [] })),
+          schedules: {
+            listSchedules: vi.fn(async () => ({ data: sampleSchedules })),
+            getSchedule: vi.fn(),
+            createSchedule: vi.fn(),
+            updateSchedule: vi.fn(),
+            deleteSchedule: vi.fn(),
+            listScheduleRuns,
+            createScheduleRun: vi.fn(),
+          },
+        })}
+      >
+        <ToasterProvider>
+          <Capture />
+        </ToasterProvider>
+      </ServerProvider>,
+    );
+
+    expect(await screen.findByText("Couldn't load runs")).toBeInTheDocument();
+    if (queryClient == null) throw new Error('query client missing');
+    expect(queryClient.getQueryState(queryKeys.schedules.runs('s1'))?.status).toBe('error');
   });
 
   it('keeps pagination when name filter matches nothing on the current page', async () => {

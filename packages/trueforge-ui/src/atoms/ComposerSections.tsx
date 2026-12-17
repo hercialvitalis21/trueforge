@@ -3,8 +3,10 @@
 import type { ReactNode } from 'react';
 
 import { Spinner } from '../atoms/primitives/Spinner.js';
+import { Tooltip } from '../atoms/primitives/Tooltip.js';
 import { Icon } from '../icons/Icon.js';
-import { auiButtonClass } from './lib/buttonClasses.js';
+import { useSlot } from '../theme/SlotsProvider.js';
+import { useArtifactComposerAction } from './artifacts/useArtifactComposerAction.js';
 import { Button } from './primitives/Button.js';
 
 export type ComposerLeftSectionProps = {
@@ -35,19 +37,22 @@ export type ComposerLeftSectionSlot = (props: ComposerLeftSectionProps) => React
 export type ComposerRightSectionSlot = (props: ComposerRightSectionProps) => ReactNode;
 export type ComposerSendButtonSlot = (props: ComposerSendButtonProps) => ReactNode;
 
-export function ComposerLeftSection({ onAttach }: ComposerLeftSectionProps) {
-  if (!onAttach) return null;
+/** Attach files (and artifacts when enabled) for thread composers without a mutable draft spec. */
+export function ComposerLeftSection({ disabled, onAttach }: ComposerLeftSectionProps) {
+  const DraftComposerActionsMenu = useSlot('DraftComposerActionsMenu');
+  const artifactAction = useArtifactComposerAction();
+  if (!onAttach && artifactAction == null) return null;
 
   return (
-    <button
-      type="button"
-      aria-label="Attach"
-      title="Attach"
-      className={auiButtonClass({ variant: 'ghost', size: 'icon' })}
-      onClick={onAttach}
-    >
-      <Icon name="paperclip" />
-    </button>
+    <DraftComposerActionsMenu
+      disabled={disabled}
+      actions={[
+        ...(onAttach == null
+          ? []
+          : [{ id: 'attach', label: 'Add Files or photos', icon: 'paperclip', onSelect: onAttach }]),
+        ...(artifactAction == null ? [] : [artifactAction]),
+      ]}
+    />
   );
 }
 
@@ -83,8 +88,7 @@ export function ComposerSendButton({
   }
 
   const sendLabel = !canSubmit && blockedReason != null ? blockedReason : 'Send message';
-
-  return (
+  const sendButton = (
     <Button.Primary
       type="button"
       size="icon"
@@ -92,12 +96,21 @@ export function ComposerSendButton({
       className="shadow-none"
       disabled={!canSubmit}
       onClick={onSubmit}
-      title={sendLabel}
       aria-label={sendLabel}
     >
       <Icon name="arrow-up" />
     </Button.Primary>
   );
+
+  if (!canSubmit && blockedReason != null) {
+    return (
+      <Tooltip content={blockedReason} interactive={false} className="max-w-xs whitespace-normal">
+        <span className="inline-flex">{sendButton}</span>
+      </Tooltip>
+    );
+  }
+
+  return sendButton;
 }
 
 declare module '../theme/SlotsProvider.js' {

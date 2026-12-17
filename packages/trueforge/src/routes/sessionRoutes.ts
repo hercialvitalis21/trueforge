@@ -1,9 +1,11 @@
 /**
  * Session route definitions.
- * Public DB-backed routes mount at /api/v1/sessions; internal get-or-create at
- * /api/internal/sessions.
+ * Public DB-backed routes mount at /api/v1/sessions; internal operations mount
+ * at /api/internal/sessions.
+ * Handlers are registered in apis/sessions.ts.
  */
 import { createRoute, z } from '@hono/zod-openapi';
+import { ListSessionArtifactsResponseSchema } from '../schemas/artifact';
 import { RequestErrorResponseSchema } from '../schemas/errors';
 import { ListSessionEventsRequestQuerySchema, ListSessionEventsResponseSchema } from '../schemas/events';
 import {
@@ -68,7 +70,8 @@ export const getOrCreateSessionByExternalIdRoute = createRoute({
   path: '/get-or-create-by-external-id',
   tags: [OpenApiTag.INTERNAL],
   summary: 'Get or create a session by external id',
-  description: 'Idempotent get-or-create: returns the existing session for this `external_id`, or creates one',
+  description:
+    'Idempotent get-or-create: returns the existing session for this `external_id`, or creates one. Optional `metadata` is applied only on create and ignored for an existing session.',
   'x-fern-sdk-group-name': ['internal', 'sessions'],
   'x-fern-sdk-method-name': 'get_or_create_by_external_id',
   'x-excluded': true,
@@ -281,6 +284,33 @@ export const listSessionEventsRoute = createRoute({
     400: {
       content: { 'application/json': { schema: RequestErrorResponseSchema } },
       description: 'Invalid page token.',
+    },
+    403: {
+      content: { 'application/json': { schema: RequestErrorResponseSchema } },
+      description: 'Caller cannot read this session.',
+    },
+    404: {
+      content: { 'application/json': { schema: RequestErrorResponseSchema } },
+      description: 'Session not found.',
+    },
+  },
+});
+
+export const listSessionArtifactsRoute = createRoute({
+  method: 'get',
+  path: '/{session_id}/artifacts',
+  tags: [OpenApiTag.AGENT_SESSIONS],
+  summary: 'List session artifacts',
+  description: 'List artifacts created or updated in this session, most recently updated first.',
+  'x-fern-sdk-group-name': ['sessions'],
+  'x-fern-sdk-method-name': 'list_artifacts',
+  request: {
+    params: SessionIdParamsSchema,
+  },
+  responses: {
+    200: {
+      content: { 'application/json': { schema: ListSessionArtifactsResponseSchema } },
+      description: 'Artifacts of the session.',
     },
     403: {
       content: { 'application/json': { schema: RequestErrorResponseSchema } },

@@ -16,7 +16,8 @@ const threadState = {
   setThreadId: (_id: string) => {},
 };
 
-vi.mock('@truefoundry/trueforge-assistant-ui-runtime', () => ({
+vi.mock('@truefoundry/trueforge-assistant-ui-runtime', async importOriginal => ({
+  ...(await importOriginal<typeof import('@truefoundry/trueforge-assistant-ui-runtime')>()),
   trueForgeAttachmentAdapter: {},
   useTrueForgeAgentRuntime: () => {
     const [threadId, setThreadId] = useState(threadState.threadId);
@@ -51,7 +52,7 @@ vi.mock('@truefoundry/trueforge-assistant-ui-runtime', () => ({
     loadMore: vi.fn(),
   }),
   useTrueForgeAgentSpec: () => ({
-    agentSpec: { model: { name: 'openai-main/gpt-4.1' } },
+    agentSpec: { model: { type: 'fixed', name: 'openai-main/gpt-4.1' } },
   }),
   useTrueForgeFlushAgentSpec: () => async () => {},
   useTrueForgeAdoptAgentSpec: () => vi.fn(),
@@ -209,7 +210,7 @@ describe('withRouter end to end', () => {
     expect(await screen.findByRole('heading', { name: 'Shared session' })).toBeInTheDocument();
     expect(screen.queryByRole('separator', { name: 'Resize session list' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Last 30 days' })).not.toBeInTheDocument();
-    expect(screen.getByTestId('shared-session-timeline')).toHaveTextContent('60rem');
+    expect(await screen.findByTestId('shared-session-timeline')).toHaveTextContent('60rem');
     expect(listSessions).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Close session details' }));
@@ -330,7 +331,7 @@ describe('withRouter end to end', () => {
       />,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Sessions' }));
+    fireEvent.click(await screen.findByRole('link', { name: 'Sessions' }));
 
     await waitFor(() => {
       expect(window.location.pathname).toBe('/sessions');

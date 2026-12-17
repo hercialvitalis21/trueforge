@@ -26,9 +26,14 @@ import type {
   TurnUpdateEvent,
   UserMessageContent,
 } from './server/index.js';
-import { EVENT_TYPE, TURN_STATUS } from './server/index.js';
+import { EVENT_TYPE, isPendingApprovalToolCallRef, TURN_STATUS } from './server/index.js';
 import type { AgentChatServer } from './server/types.js';
 
+import {
+  ARTIFACT_ATTACHMENT_MIME_TYPE,
+  artifactPartToAttachment,
+  parseArtifactAttachment,
+} from './artifactAttachment.js';
 import { ROOT_THREAD_ID } from './constants.js';
 import { extractTurnUserText } from './extractTurnUserText.js';
 import {
@@ -39,6 +44,7 @@ import {
   ingestStreamEvent,
   ingestTurnEvent,
   PeerThreadFoldState,
+  retireHarnessApprovals,
   type ThreadBucket,
 } from './foldPeerThreads.js';
 import { drainListPages } from './listPages.js';
@@ -46,15 +52,17 @@ import { buildMcpAuthTextParts, mcpAuthAssistantStatus, mcpAuthMessageCustom } f
 import {
   CANCELLATION_REASON_CUSTOM_KEY,
   MESSAGE_CUSTOM_KEY,
-  parallelToolGroupsCustom,
-  type ParallelToolGroups,
+  toolCallGroupingCustom,
+  type ToolCallGrouping,
 } from './messageCustomMetadata.js';
 import type { AssistantContentPart } from './modelMessageContent.js';
 import { extractImageUrlFromUserContentItem, imageUrlToAttachment } from './modelMessageImageContent.js';
 import {
   createEmptySessionSnapshot,
+  emptyRequiredActionsOverlay,
   replaceSessionSnapshot,
   sessionEventsToSessionRecord,
+  sessionRecordPreviousTurnId,
   STREAM_SEGMENT_STATUS,
   turnToSessionRecord,
   type ProjectSessionMessagesOptions,
@@ -210,7 +218,7 @@ const MAX_HISTORY_BOUNDARY_PAGES = 10;
 
 interface FetchSessionEventsOptions {
   /**
-   * Newest turn in the listing window (initial load only). Lists that turn and
+   * Newest turn in the listing window (initial load and rewind). Lists that turn and
    * its ancestors. Omit to use the session last turn. Running-turn events are
    * excluded by the API — subscribe to that turn for live events.
    */
@@ -339,37 +347,16 @@ async function fetchSessionEventsWindow(
   return window;
 }
 
-/**
- * Fetches session-level events via `server.listEvents()`. The API returns pages
- * in desc order (newest first); the collected array is reversed before returning
- * so callers receive events in chronological (asc) order.
- *
- * Used by rewind/edit paths that need the full ancestor window.
- */
-async function fetchAllSessionEvents(
-  server: AgentChatServer,
-  sessionId: string,
-  options?: FetchSessionEventsOptions,
-): Promise<SessionEventItem[]> {
-  const items = await drainListPages(pageToken =>
-    server.listEvents({
-      sessionId,
-      ...(options?.lastTurnId != null ? { lastTurnId: options.lastTurnId } : {}),
-      ...(pageToken != null ? { pageToken } : {}),
-    }),
-  );
-  items.reverse();
-  return items;
-}
-
 function cloneThreadBucket(bucket: ThreadBucket): ThreadBucket {
   return {
     events: new Map(bucket.events),
     modelMessageIds: [...bucket.modelMessageIds],
     toolResults: new Map(bucket.toolResults),
+    toolResultCreatedAt: new Map(bucket.toolResultCreatedAt),
     pendingApprovals: new Map(bucket.pendingApprovals),
     approvalDecisions: new Map(bucket.approvalDecisions),
     pendingResponses: new Map(bucket.pendingResponses),
+    harnessToolCalls: new Map(bucket.harnessToolCalls),
     done: bucket.done,
     // Keep sub-agent failure text so a cloned bucket still shows as failed.
     ...(bucket.error != null ? { error: bucket.error } : {}),
@@ -400,9 +387,11 @@ export function prependFoldState(older: PeerThreadFoldState, newer: PeerThreadFo
       events: new Map([...olderBucket.events, ...newerBucket.events]),
       modelMessageIds: [...olderBucket.modelMessageIds, ...newerBucket.modelMessageIds],
       toolResults: new Map([...olderBucket.toolResults, ...newerBucket.toolResults]),
+      toolResultCreatedAt: new Map([...olderBucket.toolResultCreatedAt, ...newerBucket.toolResultCreatedAt]),
       pendingApprovals: new Map([...olderBucket.pendingApprovals, ...newerBucket.pendingApprovals]),
       approvalDecisions: new Map([...olderBucket.approvalDecisions, ...newerBucket.approvalDecisions]),
       pendingResponses: new Map([...olderBucket.pendingResponses, ...newerBucket.pendingResponses]),
+      harnessToolCalls: new Map([...olderBucket.harnessToolCalls, ...newerBucket.harnessToolCalls]),
       done: newerBucket.done || olderBucket.done,
       // Prefer the newer failure text; if only the older turn failed, keep that.
       ...(newerBucket.error != null || olderBucket.error != null
@@ -466,6 +455,7 @@ function ingestSessionEventsIntoSnapshot(
       currentContentEvents = [];
       beforeCount = snapshot.fold.threads.get(ROOT_THREAD_ID)?.modelMessageIds.length ?? 0;
     } else if (event.type === EVENT_TYPE.TURN_DONE) {
+      retireHarnessApprovals(snapshot.fold);
       if (currentTurnId == null || currentCreatedEvent == null) {
         continue;
       }
@@ -976,10 +966,16 @@ export function buildUserMessageFromTurnInput(
         attachments.push(imageUrlToAttachment(imageUrl, `${turnId}-file-${String(attachments.length)}`));
         continue;
       }
-      if (part.type === 'text') {
-        content.push({ type: 'text', text: part.text });
-      } else {
-        attachments.push(fileContentToAttachment(part, `${turnId}-file-${String(attachments.length)}`));
+      switch (part.type) {
+        case 'text':
+          content.push({ type: 'text', text: part.text });
+          break;
+        case 'file':
+          attachments.push(fileContentToAttachment(part, `${turnId}-file-${String(attachments.length)}`));
+          break;
+        case 'artifact':
+          attachments.push(artifactPartToAttachment(part, `${turnId}-artifact-${String(attachments.length)}`));
+          break;
       }
     }
   }
@@ -1156,7 +1152,7 @@ function buildTurnUpdateFromFold(
     foldState.parentTerminalStatus = undefined;
   }
   try {
-    const { parts: content, parallelToolGroups } = buildRootAssistantFoldForIds(foldState, rootModelMessageIds);
+    const { parts: content, ...grouping } = buildRootAssistantFoldForIds(foldState, rootModelMessageIds);
     const approvalThreadId = findFirstPendingApprovalThreadId(foldState);
     const responseThreadId = findFirstPendingResponseThreadId(foldState);
     // Approvals / ask-user before MCP auth when both are open on the same pause.
@@ -1169,30 +1165,30 @@ function buildTurnUpdateFromFold(
         ...(responseThreadId != null ? toolResponseMessageCustom(responseThreadId) : {}),
         ...(turn.pendingMcpAuth != null ? mcpAuthMessageCustom(turn.pendingMcpAuth.mcpServers) : {}),
       };
-      return withParallelToolGroups(
+      return withToolCallGrouping(
         {
           content,
           status: approvalThreadId != null ? toolApprovalStatus() : toolResponseStatus(),
           metadata: { custom },
         },
-        parallelToolGroups,
+        grouping,
       );
     }
     if (turn.pendingMcpAuth != null) {
-      return withParallelToolGroups(
+      return withToolCallGrouping(
         {
           content: [...content, ...buildMcpAuthTextParts(turn.pendingMcpAuth.mcpServers)],
           status: mcpAuthAssistantStatus(),
           metadata: { custom: mcpAuthMessageCustom(turn.pendingMcpAuth.mcpServers) },
         },
-        parallelToolGroups,
+        grouping,
       );
     }
     let update: TurnStreamUpdate = { content };
     update = appendMcpAuthToTurnContent(update.content, turn);
     update = appendToolApprovalToTurnContent(update, turn);
     // Paused with every prompt answered (not yet resumed): leave status unset.
-    return withParallelToolGroups(update, parallelToolGroups);
+    return withToolCallGrouping(update, grouping);
   } finally {
     foldState.parentTerminalStatus = previousParentTerminal;
     foldState.settledTurnCompletedAtMs = previousSettledCompletedAt;
@@ -1201,10 +1197,14 @@ function buildTurnUpdateFromFold(
 
 // Every root update path (live stream, cancel, approval pause, MCP auth, history replay) goes through here, so
 // the UI always gets the tool-call grouping. When no response had tool calls, we return the update unchanged so
-// messages without tools don't get an empty `parallelToolGroups` key.
-function withParallelToolGroups(update: TurnStreamUpdate, parallelToolGroups: ParallelToolGroups): TurnStreamUpdate {
-  const groups = parallelToolGroupsCustom(parallelToolGroups);
-  if (groups.parallelToolGroups == null) {
+// messages without tools don't get empty grouping keys.
+function withToolCallGrouping(update: TurnStreamUpdate, grouping: ToolCallGrouping): TurnStreamUpdate {
+  const groups = toolCallGroupingCustom(grouping);
+  const reasoningTimes =
+    grouping.reasoningStartedAtMs.length > 0
+      ? { [MESSAGE_CUSTOM_KEY.AGENT_STEP_REASONING_TIMES]: grouping.reasoningStartedAtMs }
+      : {};
+  if (Object.keys(groups).length === 0 && Object.keys(reasoningTimes).length === 0) {
     return update;
   }
   return {
@@ -1214,6 +1214,7 @@ function withParallelToolGroups(update: TurnStreamUpdate, parallelToolGroups: Pa
       custom: {
         ...update.metadata?.custom,
         ...groups,
+        ...reasoningTimes,
       },
     },
   };
@@ -1236,8 +1237,8 @@ function buildRootContentUpdate(
   extra?: Omit<TurnStreamUpdate, 'content'>,
 ): TurnStreamUpdate {
   const ids = rootIdsForStream(foldState, groupRootBaseline);
-  const { parts: content, parallelToolGroups } = buildRootAssistantFoldForIds(foldState, ids);
-  return withParallelToolGroups({ content, ...extra }, parallelToolGroups);
+  const { parts: content, ...grouping } = buildRootAssistantFoldForIds(foldState, ids);
+  return withToolCallGrouping({ content, ...extra }, grouping);
 }
 
 function contentHasPendingRequiredActions(content: readonly AssistantContentPart[]): boolean {
@@ -1304,7 +1305,7 @@ function projectActiveStreamUpdate(snapshot: SessionSnapshot): TurnStreamUpdate 
   const baseline = snapshot.groupRootBaseline ?? computeGroupRootBaseline(snapshot.turns);
   const rootModelMessageIds = rootModelMessageIdsSinceBaseline(snapshot.fold, baseline);
 
-  const { parts: foldContent, parallelToolGroups } = buildRootAssistantFoldForIds(snapshot.fold, rootModelMessageIds);
+  const { parts: foldContent, ...grouping } = buildRootAssistantFoldForIds(snapshot.fold, rootModelMessageIds);
   const content = foldContent.length > 0 ? foldContent : activeStream.update.content;
 
   const turnRecord = snapshot.turns.find(turn => turn.id === activeStream.turnId);
@@ -1322,7 +1323,7 @@ function projectActiveStreamUpdate(snapshot: SessionSnapshot): TurnStreamUpdate 
   const rebuilt =
     turnLike != null
       ? buildTurnUpdateFromFold(snapshot.fold, turnLike, rootModelMessageIds)
-      : withParallelToolGroups({ content }, parallelToolGroups);
+      : withToolCallGrouping({ content }, grouping);
 
   // The fold leaves status unset once every prompt is answered. Drop the
   // waiting status carried by the live update from before that answer. The
@@ -1693,10 +1694,240 @@ export async function buildSnapshotFromSession(
   });
 }
 
+function droppedRootMessageIds(snapshot: SessionSnapshot, keptTurnIds: ReadonlySet<string>): Set<string> {
+  const dropped = new Set<string>();
+  for (const turn of snapshot.turns) {
+    if (keptTurnIds.has(turn.id)) {
+      continue;
+    }
+    for (const messageId of turn.rootModelMessageIds ?? []) {
+      dropped.add(messageId);
+    }
+  }
+  for (const [messageId, messageTurnId] of snapshot.fold.modelMessageTurnIds) {
+    if (!keptTurnIds.has(messageTurnId)) {
+      dropped.add(messageId);
+    }
+  }
+  return dropped;
+}
+
+function rootEventBelongsToDroppedTurn(
+  event: TurnEvent,
+  droppedMessageIds: ReadonlySet<string>,
+  droppedToolCallIds: ReadonlySet<string>,
+): boolean {
+  if (event.type === EVENT_TYPE.TOOL_APPROVAL_REQUIRED || event.type === EVENT_TYPE.TOOL_RESPONSE_REQUIRED) {
+    // A Code Mode card has no source model message, so it lives and dies with the sandbox exec
+    // whose script raised it rather than with a message of its own.
+    if (event.type === EVENT_TYPE.TOOL_APPROVAL_REQUIRED && event.sandboxSourceToolCallId != null) {
+      return droppedToolCallIds.has(event.sandboxSourceToolCallId);
+    }
+    return event.toolCalls.some(
+      call =>
+        (isPendingApprovalToolCallRef(call) && droppedMessageIds.has(call.sourceEventId)) ||
+        droppedToolCallIds.has(call.id),
+    );
+  }
+  if (
+    event.type === EVENT_TYPE.TOOL_RESPONSE ||
+    event.type === EVENT_TYPE.USER_TOOL_APPROVAL ||
+    event.type === EVENT_TYPE.USER_TOOL_RESPONSE
+  ) {
+    return droppedToolCallIds.has(event.toolCallId);
+  }
+  return false;
+}
+
+/** Drop a retried turn's root messages and the sub-agent threads hanging off them. */
+function stripDroppedTurnsFromFold(fold: PeerThreadFoldState, droppedMessageIds: ReadonlySet<string>): void {
+  if (droppedMessageIds.size === 0) {
+    return;
+  }
+  const root = fold.threads.get(ROOT_THREAD_ID);
+  const droppedToolCallIds = new Set<string>();
+  if (root != null) {
+    for (const messageId of droppedMessageIds) {
+      const event = root.events.get(messageId);
+      if (event?.type !== EVENT_TYPE.MODEL_MESSAGE) {
+        continue;
+      }
+      for (const call of event.toolCalls ?? []) {
+        droppedToolCallIds.add(call.id);
+      }
+    }
+    for (const event of root.events.values()) {
+      if (event.type !== EVENT_TYPE.TOOL_APPROVAL_REQUIRED && event.type !== EVENT_TYPE.TOOL_RESPONSE_REQUIRED) {
+        continue;
+      }
+      const execDropped =
+        event.type === EVENT_TYPE.TOOL_APPROVAL_REQUIRED &&
+        event.sandboxSourceToolCallId != null &&
+        droppedToolCallIds.has(event.sandboxSourceToolCallId);
+      for (const call of event.toolCalls) {
+        if (execDropped || (isPendingApprovalToolCallRef(call) && droppedMessageIds.has(call.sourceEventId))) {
+          droppedToolCallIds.add(call.id);
+        }
+      }
+    }
+  }
+
+  const droppedThreads = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [threadId, link] of fold.threadParents) {
+      if (droppedThreads.has(threadId)) {
+        continue;
+      }
+      const hangsOffDroppedRootTool = link.parentThreadId === ROOT_THREAD_ID && droppedToolCallIds.has(link.toolCallId);
+      if (hangsOffDroppedRootTool || droppedThreads.has(link.parentThreadId)) {
+        droppedThreads.add(threadId);
+        changed = true;
+      }
+    }
+  }
+
+  for (const threadId of droppedThreads) {
+    const bucket = fold.threads.get(threadId);
+    if (bucket != null) {
+      for (const messageId of bucket.modelMessageIds) {
+        fold.modelMessageTurnIds.delete(messageId);
+      }
+    }
+    fold.threads.delete(threadId);
+    fold.threadParents.delete(threadId);
+  }
+
+  if (root == null) {
+    return;
+  }
+
+  root.modelMessageIds = root.modelMessageIds.filter(id => !droppedMessageIds.has(id));
+  for (const messageId of droppedMessageIds) {
+    root.events.delete(messageId);
+    fold.modelMessageTurnIds.delete(messageId);
+  }
+  const staleEventIds: string[] = [];
+  for (const [eventId, event] of root.events) {
+    if (rootEventBelongsToDroppedTurn(event, droppedMessageIds, droppedToolCallIds)) {
+      staleEventIds.push(eventId);
+    }
+  }
+  for (const eventId of staleEventIds) {
+    root.events.delete(eventId);
+  }
+  for (const toolCallId of droppedToolCallIds) {
+    root.pendingApprovals.delete(toolCallId);
+    root.pendingResponses.delete(toolCallId);
+    root.approvalDecisions.delete(toolCallId);
+    root.toolResults.delete(toolCallId);
+    root.toolResultCreatedAt.delete(toolCallId);
+  }
+}
+
+/**
+ * Turns on the parent chain of `parentId`, including that parent.
+ * The parent itself must be loaded. When the window starts below it and older
+ * pages remain, the rest of the chain is still on the session's history pages,
+ * so the walk stops there. `null` otherwise, so the caller refetches from the server.
+ */
+function keptTurnsThroughParent(
+  turns: readonly SessionTurnRecord[],
+  parentId: string | null,
+  hasOlderHistory: boolean,
+): SessionTurnRecord[] | null {
+  if (parentId == null) {
+    return [];
+  }
+  const turnsById = new Map(turns.map(turn => [turn.id, turn]));
+  if (!turnsById.has(parentId)) {
+    return null;
+  }
+  const chain: SessionTurnRecord[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = parentId;
+  while (cursor != null) {
+    if (seen.has(cursor)) {
+      return null;
+    }
+    seen.add(cursor);
+    const turn = turnsById.get(cursor);
+    if (turn == null) {
+      return hasOlderHistory ? chain.reverse() : null;
+    }
+    const parent = sessionRecordPreviousTurnId(turn.previousTurnId);
+    if (parent === undefined) {
+      return null;
+    }
+    chain.push(turn);
+    cursor = parent;
+  }
+  chain.reverse();
+  return chain;
+}
+
+export function loadedRetriedTurnParent(snapshot: SessionSnapshot, turnId: string): string | null | undefined {
+  const record = snapshot.turns.find(turn => turn.id === turnId);
+  const running = snapshot.runningTurn?.id === turnId ? snapshot.runningTurn : undefined;
+  if (record == null && running == null) {
+    return undefined;
+  }
+  if (record?.previousTurnId !== undefined) {
+    return sessionRecordPreviousTurnId(record.previousTurnId);
+  }
+  if (running != null) {
+    return sessionRecordPreviousTurnId(running.previousTurnId);
+  }
+  return undefined;
+}
+
+/**
+ * Rewinds a snapshot that already holds the retried turn and its parent.
+ * Returns null when the parent id or the parent transcript is not loaded.
+ * `previousTurnId` is `"none"` for a root retry.
+ */
+export function rewindLoadedSnapshotThroughTurn(
+  snapshot: SessionSnapshot,
+  turnId: string,
+): { snapshot: SessionSnapshot; previousTurnId: string } | null {
+  const parentId = loadedRetriedTurnParent(snapshot, turnId);
+  if (parentId === undefined) {
+    return null;
+  }
+  const kept = keptTurnsThroughParent(snapshot.turns, parentId, snapshot.historyPagination?.hasOlder === true);
+  if (kept == null) {
+    return null;
+  }
+  const keptTurnIds = new Set(kept.map(turn => turn.id));
+  const fold = prependFoldState(new PeerThreadFoldState(), snapshot.fold);
+  stripDroppedTurnsFromFold(fold, droppedRootMessageIds(snapshot, keptTurnIds));
+  const rewound = replaceSessionSnapshot(snapshot, {
+    fold,
+    turns: kept,
+    requiredActions: emptyRequiredActionsOverlay(),
+    ...(snapshot.historyEvents != null
+      ? { historyEvents: snapshot.historyEvents.filter(item => keptTurnIds.has(item.turnId)) }
+      : {}),
+  });
+  delete rewound.runningTurn;
+  delete rewound.activeStream;
+  delete rewound.pendingUser;
+  delete rewound.pendingMcpAuth;
+  delete rewound.groupRootBaseline;
+  delete rewound.unstable_resume;
+  return {
+    snapshot: rewound,
+    previousTurnId: parentId ?? 'none',
+  };
+}
+
 /**
  * Rebuilds the conversation through `anchorTurnId`, including that turn.
  * The server follows parent links from the anchor, so turns from abandoned
- * branches are excluded. A null anchor represents an empty conversation.
+ * branches are excluded. Only the newest window is loaded; older turns arrive
+ * through `historyPagination` (`prependOlderSessionHistory`). A null anchor
+ * represents an empty conversation.
  */
 export async function buildSnapshotThroughTurn(
   server: AgentChatServer,
@@ -1706,12 +1937,13 @@ export async function buildSnapshotThroughTurn(
   if (anchorTurnId == null) {
     return createEmptySessionSnapshot();
   }
-  const items = await fetchAllSessionEvents(server, sessionId, {
-    lastTurnId: anchorTurnId,
-  });
+  const window = await fetchSessionEventsWindow(server, sessionId, { lastTurnId: anchorTurnId });
   const snapshot = createEmptySessionSnapshot();
-  ingestSessionEventsIntoSnapshot(snapshot, items);
-  return snapshot;
+  ingestSessionEventsIntoSnapshot(snapshot, window.itemsAsc);
+  return replaceSessionSnapshot(snapshot, {
+    historyEvents: window.itemsAsc,
+    historyPagination: toHistoryPagination(window),
+  });
 }
 
 /**
@@ -1796,24 +2028,17 @@ function toFileContent(name: string, data: string, mimeType: string): FileConten
   };
 }
 
+type ArtifactContent = Extract<UserMessageContentItem, { type: 'artifact' }>;
+
 /**
  * Builds the gateway turn input content from a composer message, forwarding
- * attachments as SDK `FileContent` parts. Mirrors how assistant-ui surfaces
- * attachment content on `message.attachments[].content`.
+ * attachments as SDK `FileContent` / artifact parts. Mirrors how assistant-ui
+ * surfaces attachment content on `message.attachments[].content`.
  */
 export function buildUserMessageContent(message: AppendMessage): UserMessageContent {
-  const inputParts = [
-    ...message.content,
-    ...(message.attachments?.flatMap(attachment =>
-      attachment.content.map(part => ({
-        ...part,
-        filename: attachment.name,
-      })),
-    ) ?? []),
-  ];
-
   const items: UserMessageContentItem[] = [];
-  for (const part of inputParts) {
+
+  for (const part of message.content) {
     switch (part.type) {
       case 'text':
         if (part.text.trim().length > 0) {
@@ -1825,15 +2050,48 @@ export function buildUserMessageContent(message: AppendMessage): UserMessageCont
         items.push(toFileContent(part.filename ?? 'image', part.image, 'image/png'));
         break;
       case 'file':
-        items.push(toFileContent(part.filename ?? 'file', part.data, part.mimeType));
+        if (part.mimeType === ARTIFACT_ATTACHMENT_MIME_TYPE) {
+          items.push({
+            type: 'artifact',
+            artifactId: part.data,
+            name: part.filename ?? 'artifact',
+          });
+        } else {
+          items.push(toFileContent(part.filename ?? 'file', part.data, part.mimeType));
+        }
         break;
       default:
         break;
     }
   }
 
-  const hasFile = items.some((item): item is FileContent => item.type === 'file');
-  if (!hasFile) {
+  for (const attachment of message.attachments ?? []) {
+    const artifact = parseArtifactAttachment(attachment);
+    if (artifact != null) {
+      const artifactPart: ArtifactContent = {
+        type: 'artifact',
+        artifactId: artifact.artifactId,
+        name: artifact.name,
+      };
+      items.push(artifactPart);
+      continue;
+    }
+    for (const part of attachment.content) {
+      switch (part.type) {
+        case 'image':
+          items.push(toFileContent(attachment.name, part.image, 'image/png'));
+          break;
+        case 'file':
+          items.push(toFileContent(attachment.name, part.data, part.mimeType));
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  const hasAttachment = items.some(item => item.type === 'file' || item.type === 'artifact');
+  if (!hasAttachment) {
     // Text-only: keep the string form and the non-empty invariant.
     return getTurnMessageContent(message);
   }
@@ -1883,13 +2141,13 @@ export function extractTurnUserMessageContent(input: TurnInputItem[] | undefined
 
 /**
  * Builds resubmit content for a text-only edit: replaces text with `editedText`
- * while preserving original file parts from the turn record.
+ * while preserving original file and artifact parts from the turn record.
  */
 export function buildEditedUserMessageContent(
   editedText: string,
   originalInput: TurnInputItem[] | undefined,
 ): UserMessageContent {
-  const fileParts: FileContent[] = [];
+  const attachedParts: UserMessageContentItem[] = [];
   for (const item of originalInput ?? []) {
     if (item.type !== EVENT_TYPE.USER_MESSAGE) {
       continue;
@@ -1899,13 +2157,13 @@ export function buildEditedUserMessageContent(
       continue;
     }
     for (const part of content) {
-      if (part.type === 'file') {
-        fileParts.push(part);
+      if (part.type === 'file' || part.type === 'artifact') {
+        attachedParts.push(part);
       }
     }
   }
 
-  if (fileParts.length === 0) {
+  if (attachedParts.length === 0) {
     return editedText;
   }
 
@@ -1913,7 +2171,7 @@ export function buildEditedUserMessageContent(
   if (editedText.trim().length > 0) {
     items.push({ type: 'text', text: editedText });
   }
-  items.push(...fileParts);
+  items.push(...attachedParts);
   return items;
 }
 
@@ -1923,14 +2181,14 @@ function buildMcpAuthUpdate(
   groupRootBaseline?: readonly string[],
 ): TurnStreamUpdate {
   const ids = rootIdsForStream(foldState, groupRootBaseline);
-  const { parts: base, parallelToolGroups } = buildRootAssistantFoldForIds(foldState, ids);
-  return withParallelToolGroups(
+  const { parts: base, ...grouping } = buildRootAssistantFoldForIds(foldState, ids);
+  return withToolCallGrouping(
     {
       content: [...base, ...buildMcpAuthTextParts()],
       status: mcpAuthAssistantStatus(),
       metadata: { custom: mcpAuthMessageCustom(pendingMcpAuth.mcpServers) },
     },
-    parallelToolGroups,
+    grouping,
   );
 }
 
@@ -1946,7 +2204,7 @@ export async function* streamTurnEvents(
   stream: AsyncIterable<TurnStreamData>,
   foldState: PeerThreadFoldState,
   groupRootBaseline?: readonly string[],
-  onTurnIdAvailable?: (turnId: string) => void,
+  onTurnIdAvailable?: (turnId: string, previousTurnId?: string | null) => void,
   onSequenceNumber?: (sequenceNumber: number) => void,
   onSubscribeCursor?: (cursor: TurnSubscribeCursor) => void,
   turnId?: string,
@@ -2053,7 +2311,7 @@ export async function* streamTurnEvents(
     }
 
     if (event.type === EVENT_TYPE.TURN_CREATED) {
-      onTurnIdAvailable?.(event.turnId);
+      onTurnIdAvailable?.(event.turnId, event.previousTurnId);
       continue;
     }
 
@@ -2119,6 +2377,7 @@ export async function* streamTurnEvents(
     }
 
     if (event.type === EVENT_TYPE.TURN_DONE) {
+      retireHarnessApprovals(foldState);
       // Live cancel: stash wire reason for UI banner and mark open sub-agents cancelled.
       if (event.state.status === TURN_STATUS.CANCELLED) {
         const previousParentTerminal = foldState.parentTerminalStatus;

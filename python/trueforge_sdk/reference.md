@@ -1,6 +1,6 @@
 # Reference
 ## Internal
-<details><summary><code>client.internal.<a href="src/trueforge_sdk/internal/client.py">list_permissions</a>(...) -> ListPermissionsResponse</code></summary>
+<details><summary><code>client.internal.<a href="src/trueforge_sdk/internal/client.py#L44-L88">list_permissions</a>(...) -> ListPermissionsResponse</code></summary>
 <dl>
 <dd>
 
@@ -27,7 +27,7 @@ Return granted actions for the requested resources.
 <dd>
 
 ```python
-from trueforge_sdk import TrueForge, PermissionResourceType
+from trueforge_sdk import TrueForge, ListPermissionsResources, PermissionResourceType
 
 client = TrueForge(
     token="<token>",
@@ -35,10 +35,14 @@ client = TrueForge(
 )
 
 client.internal.list_permissions(
-    resource_ids=[
-        "resource_ids"
+    resources=[
+        ListPermissionsResources(
+            resource_ids=[
+                "resource_ids"
+            ],
+            resource_type=PermissionResourceType.AGENT,
+        )
     ],
-    resource_type=PermissionResourceType.AGENT,
 )
 
 ```
@@ -55,15 +59,7 @@ client.internal.list_permissions(
 <dl>
 <dd>
 
-**resource_ids:** `typing.List[str]` — Resource ids of `resource_type` to evaluate.
-    
-</dd>
-</dl>
-
-<dl>
-<dd>
-
-**resource_type:** `PermissionResourceType` 
+**resources:** `typing.List[ListPermissionsResources]` — Resources to evaluate, grouped by resource type.
     
 </dd>
 </dl>
@@ -84,7 +80,7 @@ client.internal.list_permissions(
 </details>
 
 ## Agents
-<details><summary><code>client.agents.<a href="src/trueforge_sdk/agents/client.py">list</a>(...) -> ListAgentsResponse</code></summary>
+<details><summary><code>client.agents.<a href="src/trueforge_sdk/agents/client.py#L35-L82">list</a>(...) -> ListAgentsResponse</code></summary>
 <dl>
 <dd>
 
@@ -170,7 +166,7 @@ client.agents.list()
 </dl>
 </details>
 
-<details><summary><code>client.agents.<a href="src/trueforge_sdk/agents/client.py">create</a>(...) -> GetAgentResponse</code></summary>
+<details><summary><code>client.agents.<a href="src/trueforge_sdk/agents/client.py#L84-L132">create</a>(...) -> GetAgentResponse</code></summary>
 <dl>
 <dd>
 
@@ -197,7 +193,7 @@ Creates an agent and allocates an immutable id. Fails if `name` is already taken
 <dd>
 
 ```python
-from trueforge_sdk import TrueForge, AgentSpec, Model
+from trueforge_sdk import TrueForge, AgentSpec, FixedModel
 
 client = TrueForge(
     token="<token>",
@@ -207,8 +203,9 @@ client = TrueForge(
 client.agents.create(
     description="description",
     manifest=AgentSpec(
-        model=Model(
+        model=FixedModel(
             name="name",
+            type="fixed",
         ),
     ),
     name="name",
@@ -264,7 +261,7 @@ client.agents.create(
 </dl>
 </details>
 
-<details><summary><code>client.agents.<a href="src/trueforge_sdk/agents/client.py">get</a>(...) -> GetAgentResponse</code></summary>
+<details><summary><code>client.agents.<a href="src/trueforge_sdk/agents/client.py#L134-L164">get</a>(...) -> GetAgentResponse</code></summary>
 <dl>
 <dd>
 
@@ -336,7 +333,7 @@ client.agents.get(
 </dl>
 </details>
 
-<details><summary><code>client.agents.<a href="src/trueforge_sdk/agents/client.py">update</a>(...) -> GetAgentResponse</code></summary>
+<details><summary><code>client.agents.<a href="src/trueforge_sdk/agents/client.py#L166-L214">update</a>(...) -> GetAgentResponse</code></summary>
 <dl>
 <dd>
 
@@ -363,7 +360,7 @@ Update an existing agent by immutable id.
 <dd>
 
 ```python
-from trueforge_sdk import TrueForge, AgentSpec, Model
+from trueforge_sdk import TrueForge, AgentSpec, FixedModel
 
 client = TrueForge(
     token="<token>",
@@ -373,8 +370,9 @@ client = TrueForge(
 client.agents.update(
     agent_id="agent_id",
     manifest=AgentSpec(
-        model=Model(
+        model=FixedModel(
             name="name",
+            type="fixed",
         ),
     ),
 )
@@ -429,7 +427,7 @@ client.agents.update(
 </dl>
 </details>
 
-<details><summary><code>client.agents.<a href="src/trueforge_sdk/agents/client.py">delete</a>(...) -> DeleteAgentResponse</code></summary>
+<details><summary><code>client.agents.<a href="src/trueforge_sdk/agents/client.py#L216-L246">delete</a>(...) -> DeleteAgentResponse</code></summary>
 <dl>
 <dd>
 
@@ -441,7 +439,7 @@ client.agents.update(
 <dl>
 <dd>
 
-Delete a configured agent by immutable id.
+Delete a configured agent by immutable id, along with its channels.
 </dd>
 </dl>
 </dd>
@@ -501,8 +499,400 @@ client.agents.delete(
 </dl>
 </details>
 
+## Artifacts
+<details><summary><code>client.artifacts.<a href="src/trueforge_sdk/artifacts/client.py#L35-L80">list</a>(...) -> ListArtifactsResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+List artifacts the caller can read (created by them or shared with them), most recently updated first. Optionally filter by name substring.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.artifacts.list()
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**limit:** `typing.Optional[int]` — Page size. Defaults to 25
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**page_token:** `typing.Optional[str]` — Opaque token from a previous response `next_page_token`.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**name:** `typing.Optional[str]` — Case-insensitive substring match on artifact name.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.artifacts.<a href="src/trueforge_sdk/artifacts/client.py#L82-L112">get</a>(...) -> GetArtifactResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+Get an artifact with its files metadata.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.artifacts.get(
+    artifact_id="artifact_id",
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**artifact_id:** `str` — Artifact identifier.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.artifacts.<a href="src/trueforge_sdk/artifacts/client.py#L114-L146">delete</a>(...) -> DeleteArtifactResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+Delete an artifact.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.artifacts.delete(
+    artifact_id="artifact_id",
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**artifact_id:** `str` — Artifact identifier.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.artifacts.<a href="src/trueforge_sdk/artifacts/client.py#L148-L187">list_files</a>(...) -> ListArtifactFilesResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+List one directory of the artifact's files, with download URLs for files.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.artifacts.list_files(
+    artifact_id="artifact_id",
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**artifact_id:** `str` — Artifact identifier.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**path:** `typing.Optional[str]` — Directory to list, relative to the artifact files (e.g. `data/`). Defaults to the top level.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.artifacts.<a href="src/trueforge_sdk/artifacts/client.py#L189-L225">update</a>(...) -> UpdateArtifactResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+Update an artifact.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.artifacts.update(
+    artifact_id="artifact_id",
+    name="name",
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**artifact_id:** `str` — Artifact identifier.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**name:** `str` — New artifact name. Whitespace is collapsed and trimmed; must not be blank.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
 ## Auth
-<details><summary><code>client.auth.<a href="src/trueforge_sdk/auth/client.py">me</a>() -> GetMeResponse</code></summary>
+<details><summary><code>client.auth.<a href="src/trueforge_sdk/auth/client.py#L26-L51">me</a>() -> GetMeResponse</code></summary>
 <dl>
 <dd>
 
@@ -565,7 +955,7 @@ client.auth.me()
 </details>
 
 ## Server
-<details><summary><code>client.server.<a href="src/trueforge_sdk/server/client.py">get_capabilities</a>() -> GetCapabilitiesResponse</code></summary>
+<details><summary><code>client.server.<a href="src/trueforge_sdk/server/client.py#L26-L51">get_capabilities</a>() -> GetCapabilitiesResponse</code></summary>
 <dl>
 <dd>
 
@@ -627,8 +1017,415 @@ client.server.get_capabilities()
 </dl>
 </details>
 
+## Channels
+<details><summary><code>client.channels.<a href="src/trueforge_sdk/channels/client.py#L35-L84">list</a>(...) -> ListChannelsResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+List the channels of the given agents that the caller created or whose agent they manage, newest first.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.channels.list(
+    agent_names="agent_names",
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**agent_names:** `str` — Agents whose channels to list (comma-separated names).
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**limit:** `typing.Optional[int]` — Page size. Defaults to 25
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**page_token:** `typing.Optional[str]` — Opaque token from a previous response `next_page_token`.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.channels.<a href="src/trueforge_sdk/channels/client.py#L86-L129">create</a>(...) -> GetChannelResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+Connect an external messaging app to an agent, at most one per channel type. The app's credentials are checked before saving.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge, ChannelManifest
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.channels.create(
+    agent_name="agent_name",
+    manifest=ChannelManifest(
+        app_id="app_id",
+        bot_token="bot_token",
+        signing_secret="signing_secret",
+        team_id="team_id",
+        type="slack",
+    ),
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**agent_name:** `ResourceName` 
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**manifest:** `ChannelManifest` 
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.channels.<a href="src/trueforge_sdk/channels/client.py#L131-L161">get</a>(...) -> GetChannelResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+A single channel. Secrets are redacted.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.channels.get(
+    channel_id="channel_id",
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**channel_id:** `str` — Immutable channel identifier.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.channels.<a href="src/trueforge_sdk/channels/client.py#L163-L203">update</a>(...) -> GetChannelResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+Replace the manifest; the agent is fixed at create. A redacted secret keeps the stored value, and changed credentials are checked again.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge, ChannelManifest
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.channels.update(
+    channel_id="channel_id",
+    manifest=ChannelManifest(
+        app_id="app_id",
+        bot_token="bot_token",
+        signing_secret="signing_secret",
+        team_id="team_id",
+        type="slack",
+    ),
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**channel_id:** `str` — Immutable channel identifier.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**manifest:** `ChannelManifest` 
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.channels.<a href="src/trueforge_sdk/channels/client.py#L205-L237">delete</a>(...) -> DeleteChannelResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+Delete a channel. Its app stops reaching the agent.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.channels.delete(
+    channel_id="channel_id",
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**channel_id:** `str` — Immutable channel identifier.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
 ## MCP Servers
-<details><summary><code>client.mcp_servers.<a href="src/trueforge_sdk/mcp_servers/client.py">list</a>() -> ListAvailableMcpServersResponse</code></summary>
+<details><summary><code>client.mcp_servers.<a href="src/trueforge_sdk/mcp_servers/client.py#L30-L55">list</a>() -> ListAvailableMcpServersResponse</code></summary>
 <dl>
 <dd>
 
@@ -690,7 +1487,7 @@ client.mcp_servers.list()
 </dl>
 </details>
 
-<details><summary><code>client.mcp_servers.<a href="src/trueforge_sdk/mcp_servers/client.py">get</a>(...) -> GetAvailableMcpServerResponse</code></summary>
+<details><summary><code>client.mcp_servers.<a href="src/trueforge_sdk/mcp_servers/client.py#L57-L89">get</a>(...) -> GetAvailableMcpServerResponse</code></summary>
 <dl>
 <dd>
 
@@ -762,7 +1559,7 @@ client.mcp_servers.get(
 </dl>
 </details>
 
-<details><summary><code>client.mcp_servers.<a href="src/trueforge_sdk/mcp_servers/client.py">authorize</a>(...) -> McpAuthStatus</code></summary>
+<details><summary><code>client.mcp_servers.<a href="src/trueforge_sdk/mcp_servers/client.py#L91-L130">authorize</a>(...) -> McpAuthStatus</code></summary>
 <dl>
 <dd>
 
@@ -842,7 +1639,7 @@ client.mcp_servers.authorize(
 </dl>
 </details>
 
-<details><summary><code>client.mcp_servers.<a href="src/trueforge_sdk/mcp_servers/client.py">delete_authorization</a>(...) -> GetMcpServerResponse</code></summary>
+<details><summary><code>client.mcp_servers.<a href="src/trueforge_sdk/mcp_servers/client.py#L132-L164">delete_authorization</a>(...) -> GetMcpServerResponse</code></summary>
 <dl>
 <dd>
 
@@ -914,7 +1711,7 @@ client.mcp_servers.delete_authorization(
 </dl>
 </details>
 
-<details><summary><code>client.mcp_servers.<a href="src/trueforge_sdk/mcp_servers/client.py">list_tools</a>(...) -> ListMcpServerToolsResponse</code></summary>
+<details><summary><code>client.mcp_servers.<a href="src/trueforge_sdk/mcp_servers/client.py#L166-L198">list_tools</a>(...) -> ListMcpServerToolsResponse</code></summary>
 <dl>
 <dd>
 
@@ -987,7 +1784,7 @@ client.mcp_servers.list_tools(
 </details>
 
 ## Models
-<details><summary><code>client.models.<a href="src/trueforge_sdk/models/client.py">list</a>() -> ListAvailableModelsResponse</code></summary>
+<details><summary><code>client.models.<a href="src/trueforge_sdk/models/client.py#L26-L51">list</a>() -> ListAvailableModelsResponse</code></summary>
 <dl>
 <dd>
 
@@ -999,7 +1796,7 @@ client.mcp_servers.list_tools(
 <dl>
 <dd>
 
-Configured models as a slim FQN list for the composer.
+Configured models as a slim FQN list for the composer. Each model reports whether it supports Auto routing and, if so, the categories it serves.
 </dd>
 </dl>
 </dd>
@@ -1049,8 +1846,183 @@ client.models.list()
 </dl>
 </details>
 
+## RoleAssignments
+<details><summary><code>client.role_assignments.<a href="src/trueforge_sdk/role_assignments/client.py#L34-L83">list</a>(...) -> ListRoleAssignmentsResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+List the subjects granted a role on a resource, oldest grant first. Requires read access to the resource.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.role_assignments.list(
+    resource_id="resource_id",
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**resource_type:** `RoleAssignmentResourceType` — Kind of resource the roles are granted on.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**resource_id:** `str` — ID of the resource.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**limit:** `typing.Optional[int]` — Page size. Defaults to 25
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**page_token:** `typing.Optional[str]` — Opaque token from a previous response `next_page_token`.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.role_assignments.<a href="src/trueforge_sdk/role_assignments/client.py#L85-L122">update</a>(...) -> UpdateRoleAssignmentsResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+Grant and revoke roles on resources in one atomic request; revokes apply first. Requires manage access to every resource. Changing a role needs a revoke of the existing role.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.role_assignments.update()
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**grant:** `typing.Optional[typing.List[UpdateRoleAssignmentsRequestGrant]]` — Roles to grant (up to 50).
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**revoke:** `typing.Optional[typing.List[UpdateRoleAssignmentsRequestRevocation]]` — Subjects whose roles on a resource are removed (up to 50).
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
 ## SandboxEnvironments
-<details><summary><code>client.sandbox_environments.<a href="src/trueforge_sdk/sandbox_environments/client.py">list</a>(...) -> ListSandboxEnvironmentsResponse</code></summary>
+<details><summary><code>client.sandbox_environments.<a href="src/trueforge_sdk/sandbox_environments/client.py#L34-L75">list</a>(...) -> ListSandboxEnvironmentsResponse</code></summary>
 <dl>
 <dd>
 
@@ -1128,7 +2100,7 @@ client.sandbox_environments.list()
 </dl>
 </details>
 
-<details><summary><code>client.sandbox_environments.<a href="src/trueforge_sdk/sandbox_environments/client.py">create</a>(...) -> GetSandboxEnvironmentResponse</code></summary>
+<details><summary><code>client.sandbox_environments.<a href="src/trueforge_sdk/sandbox_environments/client.py#L77-L110">create</a>(...) -> GetSandboxEnvironmentResponse</code></summary>
 <dl>
 <dd>
 
@@ -1202,7 +2174,7 @@ client.sandbox_environments.create(
 </dl>
 </details>
 
-<details><summary><code>client.sandbox_environments.<a href="src/trueforge_sdk/sandbox_environments/client.py">create_or_update</a>(...) -> GetSandboxEnvironmentResponse</code></summary>
+<details><summary><code>client.sandbox_environments.<a href="src/trueforge_sdk/sandbox_environments/client.py#L112-L145">create_or_update</a>(...) -> GetSandboxEnvironmentResponse</code></summary>
 <dl>
 <dd>
 
@@ -1276,7 +2248,7 @@ client.sandbox_environments.create_or_update(
 </dl>
 </details>
 
-<details><summary><code>client.sandbox_environments.<a href="src/trueforge_sdk/sandbox_environments/client.py">get</a>(...) -> GetSandboxEnvironmentResponse</code></summary>
+<details><summary><code>client.sandbox_environments.<a href="src/trueforge_sdk/sandbox_environments/client.py#L147-L177">get</a>(...) -> GetSandboxEnvironmentResponse</code></summary>
 <dl>
 <dd>
 
@@ -1334,7 +2306,7 @@ client.sandbox_environments.get(
 </dl>
 </details>
 
-<details><summary><code>client.sandbox_environments.<a href="src/trueforge_sdk/sandbox_environments/client.py">delete</a>(...) -> DeleteSandboxEnvironmentResponse</code></summary>
+<details><summary><code>client.sandbox_environments.<a href="src/trueforge_sdk/sandbox_environments/client.py#L179-L211">delete</a>(...) -> DeleteSandboxEnvironmentResponse</code></summary>
 <dl>
 <dd>
 
@@ -1406,7 +2378,7 @@ client.sandbox_environments.delete(
 </dl>
 </details>
 
-<details><summary><code>client.sandbox_environments.<a href="src/trueforge_sdk/sandbox_environments/client.py">update</a>(...) -> GetSandboxEnvironmentResponse</code></summary>
+<details><summary><code>client.sandbox_environments.<a href="src/trueforge_sdk/sandbox_environments/client.py#L213-L258">update</a>(...) -> GetSandboxEnvironmentResponse</code></summary>
 <dl>
 <dd>
 
@@ -1495,7 +2467,7 @@ client.sandbox_environments.update(
 </details>
 
 ## Schedules
-<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py">list</a>(...) -> ListSchedulesResponse</code></summary>
+<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py#L38-L93">list</a>(...) -> ListSchedulesResponse</code></summary>
 <dl>
 <dd>
 
@@ -1589,7 +2561,7 @@ client.schedules.list()
 </dl>
 </details>
 
-<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py">create</a>(...) -> GetScheduleResponse</code></summary>
+<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py#L95-L142">create</a>(...) -> GetScheduleResponse</code></summary>
 <dl>
 <dd>
 
@@ -1682,7 +2654,7 @@ client.schedules.create(
 </dl>
 </details>
 
-<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py">create_run</a>(...) -> CreateScheduleRunResponse</code></summary>
+<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py#L144-L176">create_run</a>(...) -> CreateScheduleRunResponse</code></summary>
 <dl>
 <dd>
 
@@ -1754,7 +2726,7 @@ client.schedules.create_run(
 </dl>
 </details>
 
-<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py">get</a>(...) -> GetScheduleResponse</code></summary>
+<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py#L178-L208">get</a>(...) -> GetScheduleResponse</code></summary>
 <dl>
 <dd>
 
@@ -1826,7 +2798,7 @@ client.schedules.get(
 </dl>
 </details>
 
-<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py">update</a>(...) -> GetScheduleResponse</code></summary>
+<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py#L210-L258">update</a>(...) -> GetScheduleResponse</code></summary>
 <dl>
 <dd>
 
@@ -1919,7 +2891,7 @@ client.schedules.update(
 </dl>
 </details>
 
-<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py">delete</a>(...) -> DeleteScheduleResponse</code></summary>
+<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py#L260-L292">delete</a>(...) -> DeleteScheduleResponse</code></summary>
 <dl>
 <dd>
 
@@ -1991,7 +2963,7 @@ client.schedules.delete(
 </dl>
 </details>
 
-<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py">list_runs</a>(...) -> ListScheduleRunsResponse</code></summary>
+<details><summary><code>client.schedules.<a href="src/trueforge_sdk/schedules/client.py#L294-L343">list_runs</a>(...) -> ListScheduleRunsResponse</code></summary>
 <dl>
 <dd>
 
@@ -2080,7 +3052,7 @@ client.schedules.list_runs(
 </details>
 
 ## Sessions
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">list</a>(...) -> ListSessionsResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L57-L142">list</a>(...) -> ListSessionsResponse</code></summary>
 <dl>
 <dd>
 
@@ -2222,7 +3194,7 @@ client.sessions.list()
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">create</a>(...) -> GetSessionResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L144-L183">create</a>(...) -> GetSessionResponse</code></summary>
 <dl>
 <dd>
 
@@ -2304,7 +3276,7 @@ client.sessions.create(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">get</a>(...) -> GetSessionResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L185-L215">get</a>(...) -> GetSessionResponse</code></summary>
 <dl>
 <dd>
 
@@ -2376,7 +3348,7 @@ client.sessions.get(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">delete</a>(...)</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L217-L246">delete</a>(...)</code></summary>
 <dl>
 <dd>
 
@@ -2448,7 +3420,7 @@ client.sessions.delete(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">update</a>(...) -> GetSessionResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L248-L295">update</a>(...) -> GetSessionResponse</code></summary>
 <dl>
 <dd>
 
@@ -2544,7 +3516,79 @@ client.sessions.update(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">cancel</a>(...) -> CancelSessionResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L297-L329">list_artifacts</a>(...) -> ListSessionArtifactsResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+List artifacts created or updated in this session, most recently updated first.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.sessions.list_artifacts(
+    session_id="session_id",
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**session_id:** `str` — Session identifier.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L331-L363">cancel</a>(...) -> CancelSessionResponse</code></summary>
 <dl>
 <dd>
 
@@ -2616,7 +3660,7 @@ client.sessions.cancel(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">list_events</a>(...) -> ListSessionEventsResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L365-L422">list_events</a>(...) -> ListSessionEventsResponse</code></summary>
 <dl>
 <dd>
 
@@ -2712,7 +3756,7 @@ client.sessions.list_events(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">list_grants</a>(...) -> ListSessionGrantsResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L424-L456">list_grants</a>(...) -> ListSessionGrantsResponse</code></summary>
 <dl>
 <dd>
 
@@ -2784,7 +3828,7 @@ client.sessions.list_grants(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">update_grants</a>(...) -> ListSessionGrantsResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L458-L503">update_grants</a>(...) -> ListSessionGrantsResponse</code></summary>
 <dl>
 <dd>
 
@@ -2872,7 +3916,7 @@ client.sessions.update_grants(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">list_turns</a>(...) -> ListTurnsResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L505-L562">list_turns</a>(...) -> ListTurnsResponse</code></summary>
 <dl>
 <dd>
 
@@ -2968,7 +4012,7 @@ client.sessions.list_turns(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">create_turn_stream</a>(...) -> typing.Iterator[bytes]</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L564-L632">create_turn_stream</a>(...) -> typing.Iterator[bytes]</code></summary>
 <dl>
 <dd>
 
@@ -3083,7 +4127,7 @@ client.sessions.create_turn_stream(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">create_turn</a>(...) -> GetTurnResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L634-L696">create_turn</a>(...) -> GetTurnResponse</code></summary>
 <dl>
 <dd>
 
@@ -3198,7 +4242,7 @@ client.sessions.create_turn_stream(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">get_turn</a>(...) -> GetTurnResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L698-L734">get_turn</a>(...) -> GetTurnResponse</code></summary>
 <dl>
 <dd>
 
@@ -3279,7 +4323,7 @@ client.sessions.get_turn(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">download_sandbox_file</a>(...) -> typing.Iterator[bytes]</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L736-L778">download_sandbox_file</a>(...) -> typing.Iterator[bytes]</code></summary>
 <dl>
 <dd>
 
@@ -3369,7 +4413,7 @@ client.sessions.download_sandbox_file(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">list_turn_events</a>(...) -> ListTurnEventsResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L780-L843">list_turn_events</a>(...) -> ListTurnEventsResponse</code></summary>
 <dl>
 <dd>
 
@@ -3474,7 +4518,7 @@ client.sessions.list_turn_events(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">create_turn_events</a>(...) -> CreateTurnEventResponse</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L845-L892">create_turn_events</a>(...) -> CreateTurnEventResponse</code></summary>
 <dl>
 <dd>
 
@@ -3568,7 +4612,7 @@ client.sessions.create_turn_events(
 </dl>
 </details>
 
-<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py">subscribe_to_turn</a>(...) -> typing.Iterator[bytes]</code></summary>
+<details><summary><code>client.sessions.<a href="src/trueforge_sdk/sessions/client.py#L894-L959">subscribe_to_turn</a>(...) -> typing.Iterator[bytes]</code></summary>
 <dl>
 <dd>
 
@@ -3674,7 +4718,7 @@ client.sessions.subscribe_to_turn(
 </details>
 
 ## Skills
-<details><summary><code>client.skills.<a href="src/trueforge_sdk/skills/client.py">list</a>() -> ListAvailableSkillsResponse</code></summary>
+<details><summary><code>client.skills.<a href="src/trueforge_sdk/skills/client.py#L27-L52">list</a>() -> ListAvailableSkillsResponse</code></summary>
 <dl>
 <dd>
 
@@ -3736,7 +4780,7 @@ client.skills.list()
 </dl>
 </details>
 
-<details><summary><code>client.skills.<a href="src/trueforge_sdk/skills/client.py">list_versions</a>(...) -> ListSkillVersionsResponse</code></summary>
+<details><summary><code>client.skills.<a href="src/trueforge_sdk/skills/client.py#L54-L86">list_versions</a>(...) -> ListSkillVersionsResponse</code></summary>
 <dl>
 <dd>
 
@@ -3809,7 +4853,7 @@ client.skills.list_versions(
 </details>
 
 ## Users
-<details><summary><code>client.users.<a href="src/trueforge_sdk/users/client.py">list</a>(...) -> ListUsersResponse</code></summary>
+<details><summary><code>client.users.<a href="src/trueforge_sdk/users/client.py#L28-L79">list</a>(...) -> ListUsersResponse</code></summary>
 <dl>
 <dd>
 
@@ -3903,8 +4947,71 @@ client.users.list()
 </dl>
 </details>
 
+## Catalogs DecisionModels
+<details><summary><code>client.catalogs.decision_models.<a href="src/trueforge_sdk/catalogs/decision_models/client.py#L26-L51">list</a>() -> GetDecisionModelCatalogResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+Shipped decision-model presets for Auto routing (discovery-only).
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.catalogs.decision_models.list()
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
 ## Catalogs McpServers
-<details><summary><code>client.catalogs.mcp_servers.<a href="src/trueforge_sdk/catalogs/mcp_servers/client.py">list</a>() -> GetMcpServerCatalogResponse</code></summary>
+<details><summary><code>client.catalogs.mcp_servers.<a href="src/trueforge_sdk/catalogs/mcp_servers/client.py#L26-L51">list</a>() -> GetMcpServerCatalogResponse</code></summary>
 <dl>
 <dd>
 
@@ -3967,7 +5074,7 @@ client.catalogs.mcp_servers.list()
 </details>
 
 ## Catalogs MemoryProviders
-<details><summary><code>client.catalogs.memory_providers.<a href="src/trueforge_sdk/catalogs/memory_providers/client.py">list</a>() -> GetMemoryProviderCatalogResponse</code></summary>
+<details><summary><code>client.catalogs.memory_providers.<a href="src/trueforge_sdk/catalogs/memory_providers/client.py#L26-L51">list</a>() -> GetMemoryProviderCatalogResponse</code></summary>
 <dl>
 <dd>
 
@@ -4030,7 +5137,7 @@ client.catalogs.memory_providers.list()
 </details>
 
 ## Catalogs ModelProviders
-<details><summary><code>client.catalogs.model_providers.<a href="src/trueforge_sdk/catalogs/model_providers/client.py">list</a>() -> GetModelProviderCatalogResponse</code></summary>
+<details><summary><code>client.catalogs.model_providers.<a href="src/trueforge_sdk/catalogs/model_providers/client.py#L26-L51">list</a>() -> GetModelProviderCatalogResponse</code></summary>
 <dl>
 <dd>
 
@@ -4093,7 +5200,7 @@ client.catalogs.model_providers.list()
 </details>
 
 ## Catalogs SandboxProviders
-<details><summary><code>client.catalogs.sandbox_providers.<a href="src/trueforge_sdk/catalogs/sandbox_providers/client.py">list</a>() -> GetSandboxProviderCatalogResponse</code></summary>
+<details><summary><code>client.catalogs.sandbox_providers.<a href="src/trueforge_sdk/catalogs/sandbox_providers/client.py#L26-L51">list</a>() -> GetSandboxProviderCatalogResponse</code></summary>
 <dl>
 <dd>
 
@@ -4156,7 +5263,7 @@ client.catalogs.sandbox_providers.list()
 </details>
 
 ## Catalogs Skills
-<details><summary><code>client.catalogs.skills.<a href="src/trueforge_sdk/catalogs/skills/client.py">list</a>() -> GetSkillCatalogResponse</code></summary>
+<details><summary><code>client.catalogs.skills.<a href="src/trueforge_sdk/catalogs/skills/client.py#L26-L51">list</a>() -> GetSkillCatalogResponse</code></summary>
 <dl>
 <dd>
 
@@ -4219,7 +5326,7 @@ client.catalogs.skills.list()
 </details>
 
 ## Catalogs WebSearchProviders
-<details><summary><code>client.catalogs.web_search_providers.<a href="src/trueforge_sdk/catalogs/web_search_providers/client.py">list</a>() -> GetWebSearchProviderCatalogResponse</code></summary>
+<details><summary><code>client.catalogs.web_search_providers.<a href="src/trueforge_sdk/catalogs/web_search_providers/client.py#L26-L51">list</a>() -> GetWebSearchProviderCatalogResponse</code></summary>
 <dl>
 <dd>
 
@@ -4282,7 +5389,7 @@ client.catalogs.web_search_providers.list()
 </details>
 
 ## Internal Metrics
-<details><summary><code>client.internal.metrics.<a href="src/trueforge_sdk/internal/metrics/client.py">list_charts</a>() -> GetSessionMetricsChartResponse</code></summary>
+<details><summary><code>client.internal.metrics.<a href="src/trueforge_sdk/internal/metrics/client.py#L30-L55">list_charts</a>() -> GetSessionMetricsChartResponse</code></summary>
 <dl>
 <dd>
 
@@ -4344,7 +5451,7 @@ client.internal.metrics.list_charts()
 </dl>
 </details>
 
-<details><summary><code>client.internal.metrics.<a href="src/trueforge_sdk/internal/metrics/client.py">get_chart_data</a>(...) -> GetSessionMetricsChartDataResponse</code></summary>
+<details><summary><code>client.internal.metrics.<a href="src/trueforge_sdk/internal/metrics/client.py#L57-L119">get_chart_data</a>(...) -> GetSessionMetricsChartDataResponse</code></summary>
 <dl>
 <dd>
 
@@ -4444,7 +5551,7 @@ client.internal.metrics.get_chart_data(
 </dl>
 </details>
 
-<details><summary><code>client.internal.metrics.<a href="src/trueforge_sdk/internal/metrics/client.py">get_meters</a>(...) -> GetSessionMetricsMeterResponse</code></summary>
+<details><summary><code>client.internal.metrics.<a href="src/trueforge_sdk/internal/metrics/client.py#L121-L177">get_meters</a>(...) -> GetSessionMetricsMeterResponse</code></summary>
 <dl>
 <dd>
 
@@ -4536,7 +5643,7 @@ client.internal.metrics.get_meters(
 </details>
 
 ## Internal SandboxEnvironments
-<details><summary><code>client.internal.sandbox_environments.<a href="src/trueforge_sdk/internal/sandbox_environments/client.py">list_pending</a>() -> ListPendingSandboxEnvironmentVersionsResponse</code></summary>
+<details><summary><code>client.internal.sandbox_environments.<a href="src/trueforge_sdk/internal/sandbox_environments/client.py#L29-L56">list_pending</a>() -> ListPendingSandboxEnvironmentVersionsResponse</code></summary>
 <dl>
 <dd>
 
@@ -4598,7 +5705,7 @@ client.internal.sandbox_environments.list_pending()
 </dl>
 </details>
 
-<details><summary><code>client.internal.sandbox_environments.<a href="src/trueforge_sdk/internal/sandbox_environments/client.py">progress</a>(...)</code></summary>
+<details><summary><code>client.internal.sandbox_environments.<a href="src/trueforge_sdk/internal/sandbox_environments/client.py#L58-L89">progress</a>(...)</code></summary>
 <dl>
 <dd>
 
@@ -4671,7 +5778,7 @@ client.internal.sandbox_environments.progress(
 </details>
 
 ## Internal Schedules
-<details><summary><code>client.internal.schedules.<a href="src/trueforge_sdk/internal/schedules/client.py">execute_run</a>(...)</code></summary>
+<details><summary><code>client.internal.schedules.<a href="src/trueforge_sdk/internal/schedules/client.py#L28-L57">execute_run</a>(...)</code></summary>
 <dl>
 <dd>
 
@@ -4744,7 +5851,7 @@ client.internal.schedules.execute_run(
 </details>
 
 ## Internal Sessions
-<details><summary><code>client.internal.sessions.<a href="src/trueforge_sdk/internal/sessions/client.py">get_or_create_by_external_id</a>(...) -> GetSessionResponse</code></summary>
+<details><summary><code>client.internal.sessions.<a href="src/trueforge_sdk/internal/sessions/client.py#L32-L81">get_or_create_by_external_id</a>(...) -> GetSessionResponse</code></summary>
 <dl>
 <dd>
 
@@ -4756,7 +5863,7 @@ client.internal.schedules.execute_run(
 <dl>
 <dd>
 
-Idempotent get-or-create: returns the existing session for this `external_id`, or creates one
+Idempotent get-or-create: returns the existing session for this `external_id`, or creates one. Optional `metadata` is applied only on create and ignored for an existing session.
 </dd>
 </dl>
 </dd>
@@ -4815,7 +5922,7 @@ client.internal.sessions.get_or_create_by_external_id(
 <dl>
 <dd>
 
-**source:** `typing.Optional[SessionSource]` 
+**metadata:** `typing.Optional[SessionMetadata]` 
     
 </dd>
 </dl>
@@ -4823,102 +5930,7 @@ client.internal.sessions.get_or_create_by_external_id(
 <dl>
 <dd>
 
-**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
-    
-</dd>
-</dl>
-</dd>
-</dl>
-
-
-</dd>
-</dl>
-</details>
-
-<details><summary><code>client.internal.sessions.<a href="src/trueforge_sdk/internal/sessions/client.py">create_turn</a>(...) -> GetTurnResponse</code></summary>
-<dl>
-<dd>
-
-#### 📝 Description
-
-<dl>
-<dd>
-
-<dl>
-<dd>
-
-Service API key. Non-streaming; requires external_id and a non-null source.
-</dd>
-</dl>
-</dd>
-</dl>
-
-#### 🔌 Usage
-
-<dl>
-<dd>
-
-<dl>
-<dd>
-
-```python
-from trueforge_sdk import TrueForge
-from trueforge_sdk.internal.sessions import InternalCreateSessionTurnRequestInputItem
-
-client = TrueForge(
-    token="<token>",
-    base_url="https://yourhost.com/path/to/api",
-)
-
-client.internal.sessions.create_turn(
-    session_id="session_id",
-    input=[
-        InternalCreateSessionTurnRequestInputItem(
-            content="content",
-            type="user.message",
-        )
-    ],
-)
-
-```
-</dd>
-</dl>
-</dd>
-</dl>
-
-#### ⚙️ Parameters
-
-<dl>
-<dd>
-
-<dl>
-<dd>
-
-**session_id:** `str` — Session identifier.
-    
-</dd>
-</dl>
-
-<dl>
-<dd>
-
-**input:** `typing.List[InternalCreateSessionTurnRequestInputItem]` — User messages for this turn. At least one is required.
-    
-</dd>
-</dl>
-
-<dl>
-<dd>
-
-**previous_turn_id:** `typing.Optional[PreviousTurnIdInput]` 
-    
-</dd>
-</dl>
-
-<dl>
-<dd>
-
-**stream:** `typing.Optional[typing.Literal]` — Must be false; streaming is not supported on this endpoint.
+**source:** `typing.Optional[SessionSourceSchedule]` 
     
 </dd>
 </dl>
@@ -4939,7 +5951,7 @@ client.internal.sessions.create_turn(
 </details>
 
 ## Internal Agents
-<details><summary><code>client.internal.agents.<a href="src/trueforge_sdk/internal/agents/client.py">get_code_snippets</a>(...) -> GetAgentCodeSnippetsResponse</code></summary>
+<details><summary><code>client.internal.agents.<a href="src/trueforge_sdk/internal/agents/client.py#L26-L67">get_code_snippets</a>(...) -> GetAgentCodeSnippetsResponse</code></summary>
 <dl>
 <dd>
 
@@ -5020,7 +6032,7 @@ client.internal.agents.get_code_snippets(
 </details>
 
 ## Settings Configuration
-<details><summary><code>client.settings.configuration.<a href="src/trueforge_sdk/settings/configuration/client.py">get</a>() -> GetConfigurationResponse</code></summary>
+<details><summary><code>client.settings.configuration.<a href="src/trueforge_sdk/settings/configuration/client.py#L30-L55">get</a>() -> GetConfigurationResponse</code></summary>
 <dl>
 <dd>
 
@@ -5032,7 +6044,7 @@ client.internal.agents.get_code_snippets(
 <dl>
 <dd>
 
-Tenant-wide feature switches. Tenants with nothing saved yet get every switch enabled.
+Tenant-wide feature switches. Tenants with nothing saved yet get the default switches.
 </dd>
 </dl>
 </dd>
@@ -5082,7 +6094,7 @@ client.settings.configuration.get()
 </dl>
 </details>
 
-<details><summary><code>client.settings.configuration.<a href="src/trueforge_sdk/settings/configuration/client.py">update</a>(...) -> GetConfigurationResponse</code></summary>
+<details><summary><code>client.settings.configuration.<a href="src/trueforge_sdk/settings/configuration/client.py#L57-L88">update</a>(...) -> GetConfigurationResponse</code></summary>
 <dl>
 <dd>
 
@@ -5094,7 +6106,7 @@ client.settings.configuration.get()
 <dl>
 <dd>
 
-Updates the switches present in the body and leaves the rest. Turning web search off applies to new chats; chats already using it keep it.
+Updates the switches present in the body and leaves the rest. Turning web search off applies to new chats; chats already using it keep it. Auto candidate models must be models the caller has access to and, where model routing is on, cover every routing category.
 </dd>
 </dl>
 </dd>
@@ -5154,8 +6166,383 @@ client.settings.configuration.update(
 </dl>
 </details>
 
+## Settings DecisionModels
+<details><summary><code>client.settings.decision_models.<a href="src/trueforge_sdk/settings/decision_models/client.py#L32-L57">list</a>() -> ListDecisionModelsResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+All configured decision models. `auth.api_key` is redacted.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.settings.decision_models.list()
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.settings.decision_models.<a href="src/trueforge_sdk/settings/decision_models/client.py#L59-L97">create</a>(...) -> GetDecisionModelResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+Fails if `name` is already taken. The first decision model becomes the default Auto uses. `auth.api_key`: a real value is required; redacted with no stored secret returns 400.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge, CustomDecisionModel, DecisionModelAuth
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.settings.decision_models.create(
+    manifest=CustomDecisionModel(
+        auth=DecisionModelAuth(
+            api_key="api_key",
+        ),
+        base_url="base_url",
+        model_id="model_id",
+        name="name",
+        type="custom",
+    ),
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**manifest:** `DecisionModelManifest` 
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.settings.decision_models.<a href="src/trueforge_sdk/settings/decision_models/client.py#L99-L137">create_or_update</a>(...) -> GetDecisionModelResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+Upserts by `name`. The first decision model becomes the default Auto uses; replacing never moves it. `auth.api_key`: real value sets/rotates; redacted keeps existing (400 if none).
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge, CustomDecisionModel, DecisionModelAuth
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.settings.decision_models.create_or_update(
+    manifest=CustomDecisionModel(
+        auth=DecisionModelAuth(
+            api_key="api_key",
+        ),
+        base_url="base_url",
+        model_id="model_id",
+        name="name",
+        type="custom",
+    ),
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**manifest:** `DecisionModelManifest` 
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.settings.decision_models.<a href="src/trueforge_sdk/settings/decision_models/client.py#L139-L171">delete</a>(...) -> DeleteDecisionModelResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+Rejected for the default decision model; make another the default first.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.settings.decision_models.delete(
+    name="name",
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**name:** `str` — Decision model name.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
+<details><summary><code>client.settings.decision_models.<a href="src/trueforge_sdk/settings/decision_models/client.py#L173-L205">set_default</a>(...) -> GetDecisionModelResponse</code></summary>
+<dl>
+<dd>
+
+#### 📝 Description
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+Make a decision model the one Auto uses, replacing the current default.
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### 🔌 Usage
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+```python
+from trueforge_sdk import TrueForge
+
+client = TrueForge(
+    token="<token>",
+    base_url="https://yourhost.com/path/to/api",
+)
+
+client.settings.decision_models.set_default(
+    name="name",
+)
+
+```
+</dd>
+</dl>
+</dd>
+</dl>
+
+#### ⚙️ Parameters
+
+<dl>
+<dd>
+
+<dl>
+<dd>
+
+**name:** `str` — Decision model name.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**is_default:** `typing.Literal` — Makes this the decision model Auto uses, replacing the current default.
+    
+</dd>
+</dl>
+
+<dl>
+<dd>
+
+**request_options:** `typing.Optional[RequestOptions]` — Request-specific configuration.
+    
+</dd>
+</dl>
+</dd>
+</dl>
+
+
+</dd>
+</dl>
+</details>
+
 ## Settings McpServers
-<details><summary><code>client.settings.mcp_servers.<a href="src/trueforge_sdk/settings/mcp_servers/client.py">list</a>() -> ListMcpServersResponse</code></summary>
+<details><summary><code>client.settings.mcp_servers.<a href="src/trueforge_sdk/settings/mcp_servers/client.py#L32-L57">list</a>() -> ListMcpServersResponse</code></summary>
 <dl>
 <dd>
 
@@ -5217,7 +6604,7 @@ client.settings.mcp_servers.list()
 </dl>
 </details>
 
-<details><summary><code>client.settings.mcp_servers.<a href="src/trueforge_sdk/settings/mcp_servers/client.py">create</a>(...) -> GetMcpServerResponse</code></summary>
+<details><summary><code>client.settings.mcp_servers.<a href="src/trueforge_sdk/settings/mcp_servers/client.py#L59-L94">create</a>(...) -> GetMcpServerResponse</code></summary>
 <dl>
 <dd>
 
@@ -5294,7 +6681,7 @@ client.settings.mcp_servers.create(
 </dl>
 </details>
 
-<details><summary><code>client.settings.mcp_servers.<a href="src/trueforge_sdk/settings/mcp_servers/client.py">create_or_update</a>(...) -> GetMcpServerResponse</code></summary>
+<details><summary><code>client.settings.mcp_servers.<a href="src/trueforge_sdk/settings/mcp_servers/client.py#L96-L131">create_or_update</a>(...) -> GetMcpServerResponse</code></summary>
 <dl>
 <dd>
 
@@ -5371,7 +6758,7 @@ client.settings.mcp_servers.create_or_update(
 </dl>
 </details>
 
-<details><summary><code>client.settings.mcp_servers.<a href="src/trueforge_sdk/settings/mcp_servers/client.py">get</a>(...) -> GetMcpServerResponse</code></summary>
+<details><summary><code>client.settings.mcp_servers.<a href="src/trueforge_sdk/settings/mcp_servers/client.py#L133-L163">get</a>(...) -> GetMcpServerResponse</code></summary>
 <dl>
 <dd>
 
@@ -5443,7 +6830,7 @@ client.settings.mcp_servers.get(
 </dl>
 </details>
 
-<details><summary><code>client.settings.mcp_servers.<a href="src/trueforge_sdk/settings/mcp_servers/client.py">delete</a>(...) -> DeleteMcpServerResponse</code></summary>
+<details><summary><code>client.settings.mcp_servers.<a href="src/trueforge_sdk/settings/mcp_servers/client.py#L165-L195">delete</a>(...) -> DeleteMcpServerResponse</code></summary>
 <dl>
 <dd>
 
@@ -5516,7 +6903,7 @@ client.settings.mcp_servers.delete(
 </details>
 
 ## Settings MemoryProviders
-<details><summary><code>client.settings.memory_providers.<a href="src/trueforge_sdk/settings/memory_providers/client.py">get</a>() -> GetMemoryProviderResponse</code></summary>
+<details><summary><code>client.settings.memory_providers.<a href="src/trueforge_sdk/settings/memory_providers/client.py#L30-L55">get</a>() -> GetMemoryProviderResponse</code></summary>
 <dl>
 <dd>
 
@@ -5578,7 +6965,7 @@ client.settings.memory_providers.get()
 </dl>
 </details>
 
-<details><summary><code>client.settings.memory_providers.<a href="src/trueforge_sdk/settings/memory_providers/client.py">create_or_update</a>(...) -> GetMemoryProviderResponse</code></summary>
+<details><summary><code>client.settings.memory_providers.<a href="src/trueforge_sdk/settings/memory_providers/client.py#L57-L96">create_or_update</a>(...) -> GetMemoryProviderResponse</code></summary>
 <dl>
 <dd>
 
@@ -5656,7 +7043,7 @@ client.settings.memory_providers.create_or_update(
 </details>
 
 ## Settings ModelProviders
-<details><summary><code>client.settings.model_providers.<a href="src/trueforge_sdk/settings/model_providers/client.py">list</a>() -> ListModelProvidersResponse</code></summary>
+<details><summary><code>client.settings.model_providers.<a href="src/trueforge_sdk/settings/model_providers/client.py#L32-L57">list</a>() -> ListModelProvidersResponse</code></summary>
 <dl>
 <dd>
 
@@ -5718,7 +7105,7 @@ client.settings.model_providers.list()
 </dl>
 </details>
 
-<details><summary><code>client.settings.model_providers.<a href="src/trueforge_sdk/settings/model_providers/client.py">create</a>(...) -> GetModelProviderResponse</code></summary>
+<details><summary><code>client.settings.model_providers.<a href="src/trueforge_sdk/settings/model_providers/client.py#L59-L107">create</a>(...) -> GetModelProviderResponse</code></summary>
 <dl>
 <dd>
 
@@ -5802,7 +7189,7 @@ client.settings.model_providers.create(
 </dl>
 </details>
 
-<details><summary><code>client.settings.model_providers.<a href="src/trueforge_sdk/settings/model_providers/client.py">create_or_update</a>(...) -> GetModelProviderResponse</code></summary>
+<details><summary><code>client.settings.model_providers.<a href="src/trueforge_sdk/settings/model_providers/client.py#L109-L157">create_or_update</a>(...) -> GetModelProviderResponse</code></summary>
 <dl>
 <dd>
 
@@ -5886,7 +7273,7 @@ client.settings.model_providers.create_or_update(
 </dl>
 </details>
 
-<details><summary><code>client.settings.model_providers.<a href="src/trueforge_sdk/settings/model_providers/client.py">delete</a>(...) -> DeleteModelProviderResponse</code></summary>
+<details><summary><code>client.settings.model_providers.<a href="src/trueforge_sdk/settings/model_providers/client.py#L159-L191">delete</a>(...) -> DeleteModelProviderResponse</code></summary>
 <dl>
 <dd>
 
@@ -5959,7 +7346,7 @@ client.settings.model_providers.delete(
 </details>
 
 ## Settings SandboxProviders
-<details><summary><code>client.settings.sandbox_providers.<a href="src/trueforge_sdk/settings/sandbox_providers/client.py">get</a>() -> GetSandboxProviderResponse</code></summary>
+<details><summary><code>client.settings.sandbox_providers.<a href="src/trueforge_sdk/settings/sandbox_providers/client.py#L30-L55">get</a>() -> GetSandboxProviderResponse</code></summary>
 <dl>
 <dd>
 
@@ -6021,7 +7408,7 @@ client.settings.sandbox_providers.get()
 </dl>
 </details>
 
-<details><summary><code>client.settings.sandbox_providers.<a href="src/trueforge_sdk/settings/sandbox_providers/client.py">create_or_update</a>(...) -> GetSandboxProviderResponse</code></summary>
+<details><summary><code>client.settings.sandbox_providers.<a href="src/trueforge_sdk/settings/sandbox_providers/client.py#L57-L100">create_or_update</a>(...) -> GetSandboxProviderResponse</code></summary>
 <dl>
 <dd>
 
@@ -6103,7 +7490,7 @@ client.settings.sandbox_providers.create_or_update(
 </details>
 
 ## Settings Skills
-<details><summary><code>client.settings.skills.<a href="src/trueforge_sdk/settings/skills/client.py">list</a>() -> ListSkillsResponse</code></summary>
+<details><summary><code>client.settings.skills.<a href="src/trueforge_sdk/settings/skills/client.py#L32-L57">list</a>() -> ListSkillsResponse</code></summary>
 <dl>
 <dd>
 
@@ -6165,7 +7552,7 @@ client.settings.skills.list()
 </dl>
 </details>
 
-<details><summary><code>client.settings.skills.<a href="src/trueforge_sdk/settings/skills/client.py">create</a>(...) -> GetSkillResponse</code></summary>
+<details><summary><code>client.settings.skills.<a href="src/trueforge_sdk/settings/skills/client.py#L59-L95">create</a>(...) -> GetSkillResponse</code></summary>
 <dl>
 <dd>
 
@@ -6243,7 +7630,7 @@ client.settings.skills.create(
 </dl>
 </details>
 
-<details><summary><code>client.settings.skills.<a href="src/trueforge_sdk/settings/skills/client.py">create_or_update</a>(...) -> GetSkillResponse</code></summary>
+<details><summary><code>client.settings.skills.<a href="src/trueforge_sdk/settings/skills/client.py#L97-L133">create_or_update</a>(...) -> GetSkillResponse</code></summary>
 <dl>
 <dd>
 
@@ -6321,7 +7708,7 @@ client.settings.skills.create_or_update(
 </dl>
 </details>
 
-<details><summary><code>client.settings.skills.<a href="src/trueforge_sdk/settings/skills/client.py">delete</a>(...) -> DeleteSkillResponse</code></summary>
+<details><summary><code>client.settings.skills.<a href="src/trueforge_sdk/settings/skills/client.py#L135-L165">delete</a>(...) -> DeleteSkillResponse</code></summary>
 <dl>
 <dd>
 
@@ -6394,7 +7781,7 @@ client.settings.skills.delete(
 </details>
 
 ## Settings WebSearchProviders
-<details><summary><code>client.settings.web_search_providers.<a href="src/trueforge_sdk/settings/web_search_providers/client.py">get</a>() -> GetWebSearchProviderResponse</code></summary>
+<details><summary><code>client.settings.web_search_providers.<a href="src/trueforge_sdk/settings/web_search_providers/client.py#L30-L55">get</a>() -> GetWebSearchProviderResponse</code></summary>
 <dl>
 <dd>
 
@@ -6456,7 +7843,7 @@ client.settings.web_search_providers.get()
 </dl>
 </details>
 
-<details><summary><code>client.settings.web_search_providers.<a href="src/trueforge_sdk/settings/web_search_providers/client.py">create_or_update</a>(...) -> GetWebSearchProviderResponse</code></summary>
+<details><summary><code>client.settings.web_search_providers.<a href="src/trueforge_sdk/settings/web_search_providers/client.py#L57-L96">create_or_update</a>(...) -> GetWebSearchProviderResponse</code></summary>
 <dl>
 <dd>
 

@@ -34,6 +34,7 @@ import { createdBySubjectFromRequestContext, type RequestContext, type ResolveRe
 import configuration from '../config';
 import type { AccessGrantRecord, IAccessControlStore } from '../db/accessControlStore';
 import type { AgentRecord, IAgentStore } from '../db/agentStore';
+import type { IArtifactStore } from '../db/artifactStore';
 import type { IConfigurationStore } from '../db/configurationStore';
 import type { IMcpServerStore } from '../db/mcpServerStore';
 import type { IMemoryProviderStore } from '../db/memoryProviderStore';
@@ -51,6 +52,7 @@ import {
   deleteSessionRoute,
   getOrCreateSessionByExternalIdRoute,
   getSessionRoute,
+  listSessionArtifactsRoute,
   listSessionEventsRoute,
   listSessionGrantsRoute,
   listSessionsRoute,
@@ -58,6 +60,7 @@ import {
   updateSessionRoute,
 } from '../routes/sessionRoutes';
 import type { ActiveTurnRegistry } from '../runtime/activeTurns';
+import type { ResolveModelRouting } from '../runtime/modelRouting';
 import { validateAgentSpec } from '../runtime/sessionResources';
 import { honoQueriesToRecord } from '../schemas/deepObjectQuery';
 import {
@@ -69,6 +72,7 @@ import {
 import type { SessionGrant, SessionGrantSubject } from '../schemas/sessionGrant';
 import { newId } from '../utils/id';
 import { agentIfAccessible, canReadAgentBoundResource, canReadSession, resolveManagedAgentIds } from './agentAccess';
+import { toWireArtifact } from './artifacts';
 
 /** Request-reply path a replica serves to cancel a turn it owns. */
 export const SESSIONS_CANCEL_PATH = 'sessions/cancel';
@@ -99,6 +103,7 @@ export function toWireSession(record: SessionRecord): Session {
 export interface SessionsRouterDeps<TTransaction = never> {
   accessControlStore: IAccessControlStore<TTransaction>;
   activeTurns: ActiveTurnRegistry<TTransaction>;
+  artifactStore: IArtifactStore;
   authorizer: Authorizer;
   logger: Logger;
   /**
@@ -134,6 +139,7 @@ export interface SessionsRouterDeps<TTransaction = never> {
   webSearchProviderStore: IWebSearchProviderStore;
   memoryProviderStore: IMemoryProviderStore;
   configurationStore: IConfigurationStore;
+  resolveModelRouting: ResolveModelRouting;
   withTransaction: WithTransaction<TTransaction>;
 }
 
@@ -320,7 +326,6 @@ function uniqueSubjects(subjects: readonly SessionGrantSubject[]): SessionGrantS
 function toWireSessionGrant(record: AccessGrantRecord): SessionGrant {
   return {
     subject: { subject_type: record.subject_type, subject_id: record.subject_id },
-    granted_by_subject: record.granted_by_subject,
     created_at: record.created_at,
   };
 }
@@ -335,6 +340,7 @@ type ValidateSessionSpecDeps<TTransaction = never> = Pick<
   | 'webSearchProviderStore'
   | 'memoryProviderStore'
   | 'configurationStore'
+  | 'resolveModelRouting'
 >;
 
 /**
@@ -342,8 +348,9 @@ type ValidateSessionSpecDeps<TTransaction = never> = Pick<
  * held to the same rules.
  *
  * `allowInlineResources` is for caller-supplied specs only: it checks model, MCP, and
- * skill names against `x-tfg-*` when those headers are present. A named agent runs a
- * stored spec, so those headers must not widen what it may reference.
+ * skill names against `x-tfg-*` when those headers are present, and lets an auto model
+ * leave `candidate_models` empty. A named agent runs a stored spec, so those headers must
+ * not widen what it may reference and its candidate list must be filled.
  *
  * `runAsAgent` matches the identity a turn runs under, so a caller who may use an
  * agent is not rejected for models or connectors only the agent can reach.
@@ -379,6 +386,9 @@ function validateSessionSpec<TTransaction>({
     memoryProviderStore: deps.memoryProviderStore,
     configurationStore: deps.configurationStore,
     previousSpec,
+    agentId: runAsAgent?.id,
+    resolveModelRouting: deps.resolveModelRouting,
+    allowDefaultCandidates: allowInlineResources,
   });
 }
 
@@ -455,6 +465,7 @@ type InternalSessionsRouterDeps<TTransaction> = Pick<
   | 'webSearchProviderStore'
   | 'memoryProviderStore'
   | 'configurationStore'
+  | 'resolveModelRouting'
   | 'resolveRequestContext'
   | 'authorizer'
 >;
@@ -494,6 +505,7 @@ function createGetOrCreateSessionByExternalIdHandler<TTransaction>(
       external_id: body.external_id,
       created_by_subject: createdBySubjectFromRequestContext(requestContext),
       agent: resolved.agent,
+      metadata: body.metadata,
       source: body.source ?? null,
     });
     if (created) {
@@ -513,18 +525,10 @@ function createGetOrCreateSessionByExternalIdHandler<TTransaction>(
   };
 }
 
-/** Register internal session routes on a shared `/api/internal/sessions` router. */
-export function registerInternalSessionsRoutes<TTransaction>(
-  router: OpenAPIHono,
-  deps: InternalSessionsRouterDeps<TTransaction>,
-): void {
-  router.openapi(getOrCreateSessionByExternalIdRoute, createGetOrCreateSessionByExternalIdHandler(deps));
-}
-
 /** Internal session operations (mounted at /api/internal/sessions). */
 export function createInternalSessionsRouter<TTransaction>(deps: InternalSessionsRouterDeps<TTransaction>) {
   const router = new OpenAPIHono();
-  registerInternalSessionsRoutes(router, deps);
+  router.openapi(getOrCreateSessionByExternalIdRoute, createGetOrCreateSessionByExternalIdHandler(deps));
   return router;
 }
 
@@ -764,6 +768,35 @@ export function createSessionsRouter<TTransaction>(deps: SessionsRouterDeps<TTra
     }
   };
 
+  const listSessionArtifactsHandler: RouteHandler<typeof listSessionArtifactsRoute> = async c => {
+    const { session_id: sessionId } = c.req.valid('param');
+    const requestContext = deps.resolveRequestContext(c);
+    const record = await deps.sessionStore.getSession({
+      tenant_id: requestContext.tenant_id,
+      session_id: sessionId,
+    });
+    if (!record) {
+      return c.json({ error: { message: `Session not found: ${sessionId}` } }, 404);
+    }
+    const allowed = await canReadSession({
+      session_id: sessionId,
+      accessControlStore: deps.accessControlStore,
+      store: deps.resolveAgentStore(c),
+      context: requestContext,
+      authorizer: deps.authorizer,
+      agent_id: record.agent.type === 'reference' ? record.agent.id : undefined,
+      created_by_subject_id: record.created_by_subject.subject_id,
+    });
+    if (!allowed) {
+      return c.json({ error: { message: FORBIDDEN_SESSION_ACCESS } }, 403);
+    }
+    const artifacts = await deps.artifactStore.listSessionArtifacts({
+      tenant_id: requestContext.tenant_id,
+      session_id: sessionId,
+    });
+    return c.json({ data: artifacts.map(toWireArtifact) }, 200);
+  };
+
   const listSessionGrantsHandler: RouteHandler<typeof listSessionGrantsRoute> = async c => {
     const { session_id: sessionId } = c.req.valid('param');
     const { requestContext } = await requireOwnedSession(deps, { c, session_id: sessionId });
@@ -802,12 +835,7 @@ export function createSessionsRouter<TTransaction>(deps: SessionsRouterDeps<TTra
     await deps.withTransaction(async transaction => {
       if (toGrant.length > 0) {
         await deps.accessControlStore.createAccessGrants(
-          {
-            tenant_id: requestContext.tenant_id,
-            session_id: sessionId,
-            subjects: toGrant,
-            granted_by_subject: createdBySubjectFromRequestContext(requestContext),
-          },
+          { tenant_id: requestContext.tenant_id, session_id: sessionId, subjects: toGrant },
           transaction,
         );
       }
@@ -833,6 +861,7 @@ export function createSessionsRouter<TTransaction>(deps: SessionsRouterDeps<TTra
   router.openapi(listSessionsRoute, listSessionsHandler);
   router.openapi(cancelSessionRoute, cancelSessionHandler);
   router.openapi(listSessionEventsRoute, listSessionEventsHandler);
+  router.openapi(listSessionArtifactsRoute, listSessionArtifactsHandler);
   router.openapi(listSessionGrantsRoute, listSessionGrantsHandler);
   router.openapi(updateSessionGrantsRoute, updateSessionGrantsHandler);
   deps.requestReplyRouter.registerRoute(SESSIONS_CANCEL_PATH, cancelSessionTurnPeerHandler(deps.activeTurns));

@@ -5,7 +5,6 @@ import { useEffect, type ReactNode } from 'react';
 import { preloadMarkdownOpenUI } from '../atoms/Markdown.js';
 import { FilePreviewBoundary } from '../filePreview/FilePreviewContext.js';
 import { ComposerBusyProvider } from '../hooks/useComposerBusyState.js';
-import { useSyncSessionTitle } from '../hooks/useSyncSessionTitle.js';
 import { useSyncThreadListLastTurnStatus } from '../hooks/useSyncThreadListLastTurnStatus.js';
 import { useOptionalShellMode } from '../server/ShellModeContext.js';
 import { useSlot } from '../theme/SlotsProvider.js';
@@ -15,6 +14,7 @@ import { AssistantMessageContainer } from './AssistantMessageContainer.js';
 import { FilePreviewHost } from './FilePreviewHost.js';
 import { HistoryLoaderContainer } from './HistoryLoaderContainer.js';
 import { ResumeUnavailableContainer } from './ResumeUnavailableContainer.js';
+import { SessionArtifactsContainer } from './SessionArtifactsContainer.js';
 import { UserEditComposerContainer } from './UserEditComposerContainer.js';
 import { UserMessageContainer } from './UserMessageContainer.js';
 
@@ -45,7 +45,6 @@ export function ThreadContainer({ composer }: ThreadContainerProps) {
   useEffect(() => {
     void preloadMarkdownOpenUI();
   }, []);
-  useSyncSessionTitle();
   useSyncThreadListLastTurnStatus();
 
   const shell = useOptionalShellMode();
@@ -59,6 +58,10 @@ export function ThreadContainer({ composer }: ThreadContainerProps) {
 
   const isEmpty = useAuiState(isNewChatView);
   const isLoading = useAuiState(s => s.thread.isLoading);
+  const remoteId = useAuiState(s => s.threadListItem.remoteId);
+  const messageCount = useAuiState(s => s.thread.messages.length);
+  // Skeleton only while a thread that has no messages yet is loading.
+  const showMessageSkeleton = isLoading && messageCount === 0;
   const welcomeHeading =
     shell?.mode.status === 'active'
       ? shell.mode.agentName != null && shell.mode.agentName.length > 0
@@ -79,8 +82,8 @@ export function ThreadContainer({ composer }: ThreadContainerProps) {
                   <ThreadPrimitive.Viewport asChild autoScroll>
                     <ThreadViewportShell isEmpty={isEmpty}>
                       {isEmpty && <WelcomeScreen heading={welcomeHeading} />}
-                      {isEmpty && !isLoading && composer}
-                      {isLoading ? (
+                      {isEmpty && !showMessageSkeleton && composer}
+                      {showMessageSkeleton ? (
                         <MessageListSkeleton />
                       ) : (
                         !isEmpty && (
@@ -102,15 +105,19 @@ export function ThreadContainer({ composer }: ThreadContainerProps) {
                     </ThreadViewportShell>
                   </ThreadPrimitive.Viewport>
 
-                  {!isLoading && !isEmpty && (
-                    <ThreadComposerAreaShell isEmpty={isEmpty}>
-                      <ThreadPrimitive.ScrollToBottom asChild>
-                        <ScrollToBottomButton />
-                      </ThreadPrimitive.ScrollToBottom>
-                      {composer}
-                    </ThreadComposerAreaShell>
+                  {/* Startup has no remote id yet. An open session keeps the composer while history loads. */}
+                  {!isEmpty && (remoteId != null || !showMessageSkeleton) && (
+                    <div className="flex shrink-0 flex-col">
+                      <ThreadComposerAreaShell isEmpty={isEmpty}>
+                        <ThreadPrimitive.ScrollToBottom asChild>
+                          <ScrollToBottomButton />
+                        </ThreadPrimitive.ScrollToBottom>
+                        {composer}
+                      </ThreadComposerAreaShell>
+                    </div>
                   )}
                 </div>
+                <SessionArtifactsContainer />
                 <FilePreviewHost />
               </div>
             </ThreadRootShell>

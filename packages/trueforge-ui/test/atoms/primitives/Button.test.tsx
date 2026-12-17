@@ -25,11 +25,18 @@ describe('Button', () => {
     expect(button).toBe(ref.current);
     expect(button).toHaveAttribute('type', 'button');
     expect(button).toHaveAttribute('data-track', 'save');
-    expect(button).toHaveClass('border', 'h-8', 'host-button');
+    expect(button).toHaveClass('border', 'h-8', 'host-button', 'aui-secondary-button-fill');
     expect(button.className).toMatch(/\[&_svg\]:size-3\.5/);
 
     fireEvent.click(button);
     expect(onClick).toHaveBeenCalledOnce();
+  });
+
+  it('applies secondary hover fill without a color transition', () => {
+    render(<Button.Secondary>Save</Button.Secondary>);
+    const button = screen.getByRole('button', { name: 'Save' });
+    expect(button).toHaveClass('aui-secondary-button-fill', 'transition-none');
+    expect(button).not.toHaveClass('transition-colors');
   });
 
   it('sizes icons at 0.75rem for small buttons', () => {

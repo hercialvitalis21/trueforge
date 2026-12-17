@@ -12,6 +12,9 @@ function snap(partial: Partial<ShellSnapshot>): ShellSnapshot {
     libraryAgentId: null,
     schedulesOpen: false,
     environmentsOpen: false,
+    artifactsOpen: false,
+    artifactRef: null,
+    sharedArtifactRef: null,
     mode: { status: 'idle' },
     agentConfigMode: 'AgentLibraryWithComposer',
     ...partial,
@@ -59,6 +62,41 @@ describe('derivePlace', () => {
 
   it('environments overlay wins over chat when settings/schedules are closed', () => {
     expect(derivePlace(snap({ environmentsOpen: true, pendingSessionId: 'abc' }))).toEqual({
+      type: 'environments',
+    });
+  });
+
+  it('artifacts overlay wins over chat but yields to environments', () => {
+    expect(derivePlace(snap({ artifactsOpen: true, pendingSessionId: 'abc' }))).toEqual({ type: 'artifacts' });
+    expect(derivePlace(snap({ artifactsOpen: true, environmentsOpen: true }))).toEqual({ type: 'environments' });
+  });
+
+  it('artifact preview is a distinct place only while artifacts is open', () => {
+    expect(derivePlace(snap({ artifactsOpen: true, artifactRef: 'q4-brief--a1' }))).toEqual({
+      type: 'artifact',
+      artifactRef: 'q4-brief--a1',
+    });
+    expect(derivePlace(snap({ artifactsOpen: false, artifactRef: 'q4-brief--a1' }))).toEqual({ type: 'root' });
+  });
+
+  it('shared artifact preview wins over the normal artifact preview', () => {
+    expect(
+      derivePlace(
+        snap({
+          artifactsOpen: true,
+          artifactRef: 'panel--a1',
+          sharedArtifactRef: 'shared--a2',
+        }),
+      ),
+    ).toEqual({
+      type: 'sharedArtifact',
+      artifactRef: 'shared--a2',
+    });
+    expect(derivePlace(snap({ artifactsOpen: false, sharedArtifactRef: 'shared--a2' }))).toEqual({ type: 'root' });
+  });
+
+  it('settings Environments section keeps the /environments place', () => {
+    expect(derivePlace(snap({ settingsOpen: true, settingsSection: 'environments' }))).toEqual({
       type: 'environments',
     });
   });

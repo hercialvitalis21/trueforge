@@ -24,6 +24,7 @@ import { paginateWithCursorGuard } from './pagination';
 import {
   connectRemoteMcp,
   DEFAULT_MAX_MCP_RESPONSE_BYTES,
+  isAuthError,
   isSessionExpiredError,
   type RemoteMcpConnection,
   type RemoteMcpFetch,
@@ -40,8 +41,13 @@ function redactUrlForTrace(url: string): string {
   }
 }
 
-/** What a headers resolver returns: the headers to send, or a signal that auth is required. */
-export type ResolveHeadersResult = { headers: Record<string, string> } | { authRequired: MCPAuthRequired };
+/**
+ * What a headers resolver returns: the headers to send, or a signal that auth is required.
+ * On a 401, `onUnauthorized` may offer a way to start authorization consent. Without the hook, the 401 fails.
+ */
+export type ResolveHeadersResult =
+  | { headers: Record<string, string>; onUnauthorized?: () => Promise<MCPAuthRequired> }
+  | { authRequired: MCPAuthRequired };
 
 /** Static headers, or a resolver (invoked at connect) returning headers or signalling auth-required. */
 export type RemoteMcpHeaders = Record<string, string> | (() => Promise<ResolveHeadersResult>);
@@ -53,7 +59,7 @@ export interface McpConnection {
   fetchFn?: RemoteMcpFetch;
 }
 
-type ExecuteResult<T> = { result: T; wasInitialized: MCPServerInitInfo | undefined } | AuthRequiredResponse;
+type ExecuteResult<T> = { result: T; newConnectionInfo: MCPServerInitInfo | undefined } | AuthRequiredResponse;
 
 /**
  * Connection/session half of a remote MCP server: owns the transport (connects itself from `url` +
@@ -87,6 +93,8 @@ export class RemoteMCP implements ToolSource {
   private cachedTools?: AgentToolSchema[] | undefined;
   private inflight = 0;
   private pendingClose: RemoteMcpConnection | undefined;
+  /** Set by close() when the turn drops this source. */
+  private closed = false;
 
   constructor(params: {
     id: string;
@@ -119,6 +127,30 @@ export class RemoteMCP implements ToolSource {
 
   getSessionId(): string | undefined {
     return this.sessionId ?? undefined;
+  }
+
+  /**
+   * Closes this remote MCP connection and its transport.
+   * Idempotent; never throws.
+   */
+  async close(): Promise<void> {
+    this.closed = true;
+    const connecting = this.connectPromise;
+    if (connecting !== undefined) {
+      await connecting.catch(() => undefined);
+    }
+    const pending = this.pendingClose;
+    this.pendingClose = undefined;
+    const current = this._connection;
+    this._connection = undefined;
+    this.isConnected = false;
+    this.connectPromise = undefined;
+    if (pending !== undefined) {
+      await pending.close().catch(() => undefined);
+    }
+    if (current !== undefined && current !== pending) {
+      await current.close().catch(() => undefined);
+    }
   }
 
   // Concurrent callTool/listTools share one transport. Session-expired retry must not close it
@@ -184,7 +216,40 @@ export class RemoteMCP implements ToolSource {
     if ('authRequired' in headersResult) {
       return { authRequired: headersResult.authRequired };
     }
-    return this.connectAndRun(headersResult.headers, operation, true);
+    let used: RemoteMcpConnection | undefined;
+    const tracked = (connection: RemoteMcpConnection): Promise<T> => {
+      used = connection;
+      return operation(connection);
+    };
+    try {
+      return await this.connectAndRun(headersResult.headers, tracked, true);
+    } catch (error) {
+      let authRequired: MCPAuthRequired | undefined = undefined;
+      try {
+        if (isAuthError(error)) {
+          // Start consent on a 401 if the headers resolver offers a hook.
+          authRequired = await headersResult.onUnauthorized?.();
+        }
+      } catch (recoveryError) {
+        // Rethrow the recovery error unchanged so its status survives, with the 401 it replaced as
+        // `cause` — error logging already walks that chain.
+        if (recoveryError instanceof Error && recoveryError.cause === undefined) {
+          recoveryError.cause = error;
+        }
+        throw recoveryError;
+      }
+      if (authRequired === undefined) {
+        throw error;
+      }
+      // Reset only the rejected connection; a failed connect still leaves the old session and tools.
+      if (used !== undefined) {
+        await this.resetConnection(used);
+      } else if (!this.isConnected) {
+        this.sessionId = undefined;
+        this.cachedTools = undefined;
+      }
+      return { authRequired };
+    }
   }
 
   private async connectAndRun<T>(
@@ -201,7 +266,7 @@ export class RemoteMCP implements ToolSource {
       }
       used = connection;
       this.inflight += 1;
-      return { result: await operation(connection), wasInitialized: initInfo };
+      return { result: await operation(connection), newConnectionInfo: initInfo };
     } catch (error) {
       if (!(canRetry && isSessionExpiredError(error))) {
         throw error;
@@ -231,7 +296,7 @@ export class RemoteMCP implements ToolSource {
         const tools = await paginateWithCursorGuard(
           async cursor => {
             const page = await connection.listTools(cursor);
-            return { items: page.tools, nextCursor: page.nextCursor };
+            return { items: page.tools, nextCursor: page.nextCursor, byteLength: page.byteLength };
           },
           this.name,
           this.logger,
@@ -246,7 +311,7 @@ export class RemoteMCP implements ToolSource {
   /** Unfiltered tool list (no policy). The per-agent wrapper applies selectors on top. */
   async listTools(): Promise<ListToolsResolvedResponse | AuthRequiredResponse> {
     if (this.cachedTools) {
-      return { result: { tools: this.cachedTools }, wasInitialized: undefined };
+      return { result: { tools: this.cachedTools }, newConnectionInfo: undefined };
     }
     const response = await this.observe('tools/list', () =>
       this.executeWithSessionRetry(connection => this.loadTools(connection)),
@@ -254,7 +319,7 @@ export class RemoteMCP implements ToolSource {
     if ('authRequired' in response) {
       return response;
     }
-    return { result: { tools: response.result.tools }, wasInitialized: response.wasInitialized };
+    return { result: { tools: response.result.tools }, newConnectionInfo: response.newConnectionInfo };
   }
 
   async callTool(params: CallToolRequest['params']): Promise<CallToolResolvedResponse | AuthRequiredResponse> {
@@ -281,7 +346,7 @@ export class RemoteMCP implements ToolSource {
     if ('authRequired' in response) {
       return response;
     }
-    return { result: response.result, wasInitialized: response.wasInitialized };
+    return { result: response.result, newConnectionInfo: response.newConnectionInfo };
   }
 
   toolCallInfo(params: CallToolRequest['params'], _resolveUnderlyingTool?: boolean): Promise<InternalToolCallInfo> {
@@ -296,6 +361,9 @@ export class RemoteMCP implements ToolSource {
   }
 
   private async connectIfNeeded(headers: Record<string, string>): Promise<MCPServerInitInfo | undefined> {
+    if (this.closed) {
+      return undefined;
+    }
     if (this.isConnected) {
       return undefined;
     }
@@ -358,6 +426,12 @@ export class RemoteMCP implements ToolSource {
       this._connection = connection;
       this.resolvedTransportType = connection.transportType;
       this.isConnected = true;
+      if (this.closed) {
+        this._connection = undefined;
+        this.isConnected = false;
+        await connection.close().catch(() => undefined);
+        return undefined;
+      }
       this.sessionId = connection.sessionId;
       if (existingSessionId === this.sessionId) {
         return undefined;

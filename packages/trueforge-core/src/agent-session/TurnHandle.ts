@@ -718,7 +718,10 @@ export class TurnHandle<TTransaction = never, TTurnCustom extends object = Recor
             if (event.mcp_servers_patches.length > 0) {
               await this.store.patchMCPServers({ ...scope, mcp_servers: event.mcp_servers_patches }, transaction);
             }
-            await this.store.appendToEvents({ ...scope, events: [event.event] }, transaction);
+            await this.store.appendToEvents(
+              { ...scope, events: [event.event, ...event.tool_approval_events] },
+              transaction,
+            );
             await this.store.markTurnInboundEventsConsumed(
               {
                 ...scope,
@@ -729,6 +732,7 @@ export class TurnHandle<TTransaction = never, TTurnCustom extends object = Recor
           }),
         );
         yield event.event;
+        yield* event.tool_approval_events;
         return;
       }
 
@@ -768,6 +772,7 @@ export class TurnHandle<TTransaction = never, TTurnCustom extends object = Recor
                     thread_id: event.thread_id,
                     parent: event.parent,
                     agent_info: event.agent_info,
+                    model: null,
                     context: [],
                     current_context_usage: getEmptyCurrentContextUsage(),
                     completion: null,
@@ -834,6 +839,24 @@ export class TurnHandle<TTransaction = never, TTurnCustom extends object = Recor
               {
                 ...scope,
                 sandbox_info: { sandbox_id: event.sandbox_id },
+              },
+              transaction,
+            );
+            await this.store.appendToEvents({ ...scope, events: [event] }, transaction);
+          }),
+        );
+        yield event;
+        return;
+      }
+
+      case HarnessEventType.THREAD_SWITCH_MODEL: {
+        await this.writeStore('append', () =>
+          this.store.withTransaction(async transaction => {
+            await this.store.patchThreadModel(
+              {
+                ...scope,
+                thread_id: event.thread_id,
+                model: { name: event.model.name, effort: event.model.params?.reasoning_effort ?? null },
               },
               transaction,
             );

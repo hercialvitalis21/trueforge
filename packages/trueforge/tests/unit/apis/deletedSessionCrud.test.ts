@@ -12,6 +12,7 @@ import { McpServerWithAuthStore } from '../../../src/db/McpServerWithAuthStore';
 import { migrateSqliteToLatest } from '../../../src/db/migrateSqlite';
 import { SqliteAccessControlStore } from '../../../src/db/sqlite/access-control-store/SqliteAccessControlStore';
 import { SqliteAgentStore } from '../../../src/db/sqlite/agent-store/SqliteAgentStore';
+import { SqliteArtifactStore } from '../../../src/db/sqlite/artifact-store/SqliteArtifactStore';
 import { createSqliteDb } from '../../../src/db/sqlite/client';
 import { SqliteConfigurationStore } from '../../../src/db/sqlite/configuration-store/SqliteConfigurationStore';
 import { SqliteMcpServerStore } from '../../../src/db/sqlite/mcp-server-store/SqliteMcpServerStore';
@@ -27,6 +28,7 @@ import { EmptyUserStore } from '../../../src/db/userStore';
 import { ActiveTurnRegistry } from '../../../src/runtime/activeTurns';
 import { EventSubscriptionRegistry } from '../../../src/runtime/event-subscription/index.js';
 import { ListSessionsResponseSchema } from '../../../src/schemas/session';
+import { noModelRouting } from '../modelRoutingHelpers';
 
 describe('public CRUD after session deletion', () => {
   it('returns not found for session and turn operations', async () => {
@@ -54,8 +56,10 @@ describe('public CRUD after session deletion', () => {
     app.route(
       '/',
       createSessionsRouter({
+        resolveModelRouting: noModelRouting,
         accessControlStore: new SqliteAccessControlStore(db),
         activeTurns,
+        artifactStore: new SqliteArtifactStore(db),
         authorizer: new TrueForgeAuthorizer(),
         logger: createLogger({ silent: true }),
         redis: createClient(),
@@ -79,6 +83,7 @@ describe('public CRUD after session deletion', () => {
     app.route(
       '/',
       createTurnsRouter({
+        resolveModelRouting: noModelRouting,
         activeTurns,
         authorizer: new TrueForgeAuthorizer(),
         eventSubscriptions: new EventSubscriptionRegistry(undefined),
@@ -95,6 +100,7 @@ describe('public CRUD after session deletion', () => {
             skillStore,
             sandboxProviderStore,
             webSearchProviderStore,
+            configurationStore,
             memory: undefined,
           }),
         sandboxEnvironmentStore,
@@ -116,7 +122,7 @@ describe('public CRUD after session deletion', () => {
       agent: {
         type: 'inline',
         spec: AgentSpecSchema.parse({
-          model: { name: 'test-provider/test-model' },
+          model: { type: 'fixed', name: 'test-provider/test-model' },
           instructions: 'test',
         }),
       },

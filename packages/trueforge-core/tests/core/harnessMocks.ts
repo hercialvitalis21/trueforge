@@ -3,6 +3,7 @@ import winston from 'winston';
 import type { ILLM } from '../../src/core/llm/ILLM';
 import type { Model } from '../../src/core/llm/model';
 import type { AgentToolSchema, IToolSet, ListToolsResponse } from '../../src/core/mcp/IMCPServer';
+import type { McpServerClass } from '../../src/core/observability/operationMetrics';
 import type { SandboxProvider } from '../../src/core/sandbox/provider/Provider';
 import { Sandbox } from '../../src/core/sandbox/Sandbox';
 import { NOOP_AGENT_TRACING } from '../../src/core/tracing/NoopAgentTracing';
@@ -41,12 +42,13 @@ export function makeMockIMCPServer(params: {
   hasPreloadedTools?: boolean | undefined;
   preloadTools?: string[] | undefined;
   tools?: AgentToolSchema[] | undefined;
+  serverClass?: McpServerClass | undefined;
 }): IToolSet {
   return {
     name: params.name,
     id: params.id ?? params.name,
     description: params.description,
-    serverClass: 'local',
+    serverClass: params.serverClass ?? 'local',
     preload: params.preload,
     hasPreloadedTools: params.hasPreloadedTools ?? params.preload,
     listTools: jest.fn((): Promise<ListToolsResponse> =>
@@ -56,13 +58,15 @@ export function makeMockIMCPServer(params: {
             { name: 'tool_a', description: 'A', inputSchema: OBJECT_INPUT_SCHEMA, preload: params.preload },
           ],
         },
-        wasInitialized: undefined,
+        newConnectionInfo: undefined,
       }),
     ),
     callTool: jest.fn(),
     toolCallInfo: jest.fn(),
+    identifyToolCall: jest.fn(),
     setApprovalPolicy: jest.fn(),
     getApprovalPolicies: jest.fn(() => ({})),
+    supportsApprovals: false,
     hasApplicableApprovalPolicy: jest.fn(() => false),
   };
 }
@@ -72,6 +76,7 @@ export function makeStubPublicSandbox(): Sandbox {
   const provider: SandboxProvider = {
     type: 'test',
     envSupported: false,
+    defaultExecTimeoutSeconds: 60,
     createSandbox: jest.fn(),
     createSecret: unsupportedOrgSecret,
     updateSecret: unsupportedOrgSecret,
@@ -83,13 +88,16 @@ export function makeStubPublicSandbox(): Sandbox {
     getFileUploadsDir: () => '/tmp/uploads',
     getSkillsDir: () => '/opt/tfy/skills',
     getSkillDownloaderPath: () => '/opt/tfy/skill_downloader.py',
+    getArtifactTransferPath: () => '/opt/tfy/artifact_transfer_v1.py',
+    getArtifactsDir: () => '/opt/tfy/artifacts',
     downloadFile: jest.fn(),
     uploadFile: jest.fn(),
     createCodeModeTransport: jest.fn(),
   };
   return new Sandbox({
     provider,
-    blockDestructiveToolsInCodeMode: true,
+    codeModeApprovalsEnabled: false,
+    codeModeApprovalTimeoutMs: 120_000,
     mcpRequestTimeoutMs: 60_000,
     mcpConnectTimeoutMs: 5_000,
     logger: makeSilentLogger(),

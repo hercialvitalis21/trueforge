@@ -10,11 +10,14 @@ from .core.logging import LogConfig, Logger
 
 if typing.TYPE_CHECKING:
     from .agents.client import AgentsClient, AsyncAgentsClient
+    from .artifacts.client import ArtifactsClient, AsyncArtifactsClient
     from .auth.client import AsyncAuthClient, AuthClient
     from .catalogs.client import AsyncCatalogsClient, CatalogsClient
+    from .channels.client import AsyncChannelsClient, ChannelsClient
     from .internal.client import AsyncInternalClient, InternalClient
     from .mcp_servers.client import AsyncMcpServersClient, McpServersClient
     from .models.client import AsyncModelsClient, ModelsClient
+    from .role_assignments.client import AsyncRoleAssignmentsClient, RoleAssignmentsClient
     from .sandbox_environments.client import AsyncSandboxEnvironmentsClient, SandboxEnvironmentsClient
     from .schedules.client import AsyncSchedulesClient, SchedulesClient
     from .server.client import AsyncServerClient, ServerClient
@@ -101,10 +104,13 @@ class BaseTrueForge:
         )
         self._internal: typing.Optional[InternalClient] = None
         self._agents: typing.Optional[AgentsClient] = None
+        self._artifacts: typing.Optional[ArtifactsClient] = None
         self._auth: typing.Optional[AuthClient] = None
         self._server: typing.Optional[ServerClient] = None
+        self._channels: typing.Optional[ChannelsClient] = None
         self._mcp_servers: typing.Optional[McpServersClient] = None
         self._models: typing.Optional[ModelsClient] = None
+        self._role_assignments: typing.Optional[RoleAssignmentsClient] = None
         self._sandbox_environments: typing.Optional[SandboxEnvironmentsClient] = None
         self._schedules: typing.Optional[SchedulesClient] = None
         self._sessions: typing.Optional[SessionsClient] = None
@@ -130,6 +136,14 @@ class BaseTrueForge:
         return self._agents
 
     @property
+    def artifacts(self):
+        if self._artifacts is None:
+            from .artifacts.client import ArtifactsClient  # noqa: E402
+
+            self._artifacts = ArtifactsClient(client_wrapper=self._client_wrapper)
+        return self._artifacts
+
+    @property
     def auth(self):
         if self._auth is None:
             from .auth.client import AuthClient  # noqa: E402
@@ -146,6 +160,14 @@ class BaseTrueForge:
         return self._server
 
     @property
+    def channels(self):
+        if self._channels is None:
+            from .channels.client import ChannelsClient  # noqa: E402
+
+            self._channels = ChannelsClient(client_wrapper=self._client_wrapper)
+        return self._channels
+
+    @property
     def mcp_servers(self):
         if self._mcp_servers is None:
             from .mcp_servers.client import McpServersClient  # noqa: E402
@@ -160,6 +182,14 @@ class BaseTrueForge:
 
             self._models = ModelsClient(client_wrapper=self._client_wrapper)
         return self._models
+
+    @property
+    def role_assignments(self):
+        if self._role_assignments is None:
+            from .role_assignments.client import RoleAssignmentsClient  # noqa: E402
+
+            self._role_assignments = RoleAssignmentsClient(client_wrapper=self._client_wrapper)
+        return self._role_assignments
 
     @property
     def sandbox_environments(self):
@@ -316,10 +346,13 @@ class AsyncBaseTrueForge:
         )
         self._internal: typing.Optional[AsyncInternalClient] = None
         self._agents: typing.Optional[AsyncAgentsClient] = None
+        self._artifacts: typing.Optional[AsyncArtifactsClient] = None
         self._auth: typing.Optional[AsyncAuthClient] = None
         self._server: typing.Optional[AsyncServerClient] = None
+        self._channels: typing.Optional[AsyncChannelsClient] = None
         self._mcp_servers: typing.Optional[AsyncMcpServersClient] = None
         self._models: typing.Optional[AsyncModelsClient] = None
+        self._role_assignments: typing.Optional[AsyncRoleAssignmentsClient] = None
         self._sandbox_environments: typing.Optional[AsyncSandboxEnvironmentsClient] = None
         self._schedules: typing.Optional[AsyncSchedulesClient] = None
         self._sessions: typing.Optional[AsyncSessionsClient] = None
@@ -345,6 +378,14 @@ class AsyncBaseTrueForge:
         return self._agents
 
     @property
+    def artifacts(self):
+        if self._artifacts is None:
+            from .artifacts.client import AsyncArtifactsClient  # noqa: E402
+
+            self._artifacts = AsyncArtifactsClient(client_wrapper=self._client_wrapper)
+        return self._artifacts
+
+    @property
     def auth(self):
         if self._auth is None:
             from .auth.client import AsyncAuthClient  # noqa: E402
@@ -361,6 +402,14 @@ class AsyncBaseTrueForge:
         return self._server
 
     @property
+    def channels(self):
+        if self._channels is None:
+            from .channels.client import AsyncChannelsClient  # noqa: E402
+
+            self._channels = AsyncChannelsClient(client_wrapper=self._client_wrapper)
+        return self._channels
+
+    @property
     def mcp_servers(self):
         if self._mcp_servers is None:
             from .mcp_servers.client import AsyncMcpServersClient  # noqa: E402
@@ -375,6 +424,14 @@ class AsyncBaseTrueForge:
 
             self._models = AsyncModelsClient(client_wrapper=self._client_wrapper)
         return self._models
+
+    @property
+    def role_assignments(self):
+        if self._role_assignments is None:
+            from .role_assignments.client import AsyncRoleAssignmentsClient  # noqa: E402
+
+            self._role_assignments = AsyncRoleAssignmentsClient(client_wrapper=self._client_wrapper)
+        return self._role_assignments
 
     @property
     def sandbox_environments(self):

@@ -9,6 +9,7 @@ import {
   buildRootAssistantContent,
   buildRootAssistantContentForIds,
   buildRootAssistantFoldForIds,
+  deriveLastUsedModel,
   earliestOpenModelMessageId,
   ingestStreamEvent,
   ingestTurnEvent,
@@ -16,6 +17,7 @@ import {
   recordToolApprovalInFold,
   recordToolResponseInFold,
   resolveToolApprovalPolicyTarget,
+  retireHarnessApprovals,
 } from '../src/foldPeerThreads.js';
 
 const createdAt = new Date().toISOString();
@@ -27,6 +29,116 @@ function modelMessage(event: Omit<ModelMessageEvent, 'type' | 'createdAt'>): Mod
 function threadCreated(event: Omit<ThreadCreatedEvent, 'type' | 'createdAt'>): ThreadCreatedEvent {
   return { type: 'thread.created', createdAt, ...event };
 }
+
+const SWITCH_DECISION = {
+  choice: 'adaptive',
+  confidence: 0.9,
+  probabilities: [{ value: 'adaptive', probability: 0.9 }],
+};
+
+describe('tool call timing', () => {
+  it('stamps start and finish times from the model message and tool response', () => {
+    const state = new PeerThreadFoldState();
+    ingestTurnEvent(state, {
+      type: 'model.message',
+      id: 'm-time',
+      threadId: ROOT_THREAD_ID,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      toolCalls: [{ id: 'call-1', type: 'function', function: { name: 'search', arguments: '{}' } }],
+    });
+    ingestTurnEvent(state, {
+      type: 'tool.response',
+      id: 'r-time',
+      threadId: ROOT_THREAD_ID,
+      toolCallId: 'call-1',
+      content: 'ok',
+      createdAt: '2026-01-01T00:00:02.500Z',
+    });
+
+    const part = buildRootAssistantContent(state).find(item => item.type === 'tool-call');
+    expect(part).toMatchObject({
+      timing: {
+        startedAt: Date.parse('2026-01-01T00:00:00.000Z'),
+        completedAt: Date.parse('2026-01-01T00:00:02.500Z'),
+      },
+    });
+  });
+
+  it('uses the denial time as the finish time of a denied tool call', () => {
+    const state = new PeerThreadFoldState();
+    ingestTurnEvent(state, {
+      type: 'model.message',
+      id: 'm-deny',
+      threadId: ROOT_THREAD_ID,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      toolCalls: [{ id: 'call-deny', type: 'function', function: { name: 'delete_file', arguments: '{}' } }],
+    });
+    ingestTurnEvent(state, {
+      type: 'user.tool_approval',
+      id: 'deny-1',
+      threadId: ROOT_THREAD_ID,
+      toolCallId: 'call-deny',
+      createdAt: '2026-01-01T00:00:04.000Z',
+      approval: { status: 'deny', reason: 'No' },
+    });
+
+    const part = buildRootAssistantContent(state).find(item => item.type === 'tool-call');
+    expect(part).toMatchObject({
+      timing: {
+        startedAt: Date.parse('2026-01-01T00:00:00.000Z'),
+        completedAt: Date.parse('2026-01-01T00:00:04.000Z'),
+      },
+    });
+  });
+});
+
+describe('deriveLastUsedModel', () => {
+  it('returns the model of the root thread latest model message', () => {
+    const state = new PeerThreadFoldState();
+    ingestTurnEvent(
+      state,
+      modelMessage({ id: 'm1', threadId: ROOT_THREAD_ID, content: 'one', model: { name: 'acct/first' } }),
+      'turn-1',
+    );
+    ingestTurnEvent(
+      state,
+      modelMessage({
+        id: 'm2',
+        threadId: ROOT_THREAD_ID,
+        content: 'two',
+        model: { name: 'acct/second', params: { reasoningEffort: 'high' } },
+      }),
+      'turn-2',
+    );
+
+    expect(deriveLastUsedModel(state)).toEqual({ name: 'acct/second', params: { reasoningEffort: 'high' } });
+  });
+
+  it('skips a message that reports no model', () => {
+    const state = new PeerThreadFoldState();
+    ingestTurnEvent(
+      state,
+      modelMessage({ id: 'm1', threadId: ROOT_THREAD_ID, content: 'one', model: { name: 'acct/first' } }),
+      'turn-1',
+    );
+    ingestTurnEvent(state, modelMessage({ id: 'm2', threadId: ROOT_THREAD_ID, content: 'legacy' }), 'turn-2');
+
+    expect(deriveLastUsedModel(state)).toEqual({ name: 'acct/first' });
+  });
+
+  it('ignores sub-agent threads and is undefined before any message', () => {
+    const state = new PeerThreadFoldState();
+    expect(deriveLastUsedModel(state)).toBeUndefined();
+
+    ingestTurnEvent(
+      state,
+      modelMessage({ id: 'child-1', threadId: 'child', content: 'x', model: { name: 'acct/sub' } }),
+      'turn-1',
+    );
+
+    expect(deriveLastUsedModel(state)).toBeUndefined();
+  });
+});
 
 describe('foldPeerThreads', () => {
   it('ignores an unfinished shell from another turn when choosing the resume cursor', () => {
@@ -448,6 +560,193 @@ describe('foldPeerThreads', () => {
     return state;
   }
 
+  /** A Code Mode script's call: minted by the harness, so no model message carries it. */
+  function seedCodeModeApproval(): PeerThreadFoldState {
+    const state = new PeerThreadFoldState();
+    ingestTurnEvent(
+      state,
+      modelMessage({
+        id: 'model-1',
+        threadId: ROOT_THREAD_ID,
+        toolCalls: [
+          {
+            id: 'exec-1',
+            type: 'function',
+            function: { name: 'sandbox_exec', arguments: '{"command":"python s.py"}' },
+            toolInfo: { type: 'truefoundry-system', name: 'sandbox_exec' },
+          },
+        ],
+      }),
+    );
+    ingestTurnEvent(state, {
+      type: 'tool.approval_required',
+      id: 'appr-req-cm',
+      createdAt,
+      threadId: ROOT_THREAD_ID,
+      sandboxSourceToolCallId: 'exec-1',
+      expiresAt: new Date(Date.parse(createdAt) + 90_000).toISOString(),
+      toolCalls: [
+        {
+          id: 'call_cm_1',
+          type: 'function',
+          function: { name: 'save_comment', arguments: '{"body":"hi"}' },
+          toolInfo: { type: 'mcp', name: 'save_comment', serverId: 'srv-2', serverName: 'linear' },
+        },
+      ],
+    });
+    return state;
+  }
+
+  it('renders an approval card for a call that only the approval event carries', () => {
+    const state = seedCodeModeApproval();
+
+    const parts = buildRootAssistantContent(state);
+    const codeModeCall = parts.find(part => part.type === 'tool-call' && part.toolCallId === 'call_cm_1');
+
+    expect(codeModeCall).toMatchObject({
+      type: 'tool-call',
+      toolName: 'save_comment',
+      args: { body: 'hi' },
+      approval: { id: 'call_cm_1' },
+    });
+  });
+
+  it('nests a Code Mode call under the sandbox exec that ran it', () => {
+    const state = seedCodeModeApproval();
+
+    const { parallelToolGroups, codeModeParents } = buildRootAssistantFoldForIds(state, ['model-1']);
+
+    expect(codeModeParents).toEqual({ call_cm_1: 'exec-1' });
+    expect(parallelToolGroups['call_cm_1']).toBeUndefined();
+  });
+
+  it('places Code Mode calls right after their exec, ahead of later calls', () => {
+    const state = new PeerThreadFoldState();
+    ingestTurnEvent(
+      state,
+      modelMessage({
+        id: 'model-1',
+        threadId: ROOT_THREAD_ID,
+        toolCalls: [
+          {
+            id: 'exec-1',
+            type: 'function',
+            function: { name: 'sandbox_exec', arguments: '{"command":"python s.py"}' },
+            toolInfo: { type: 'truefoundry-system', name: 'sandbox_exec' },
+          },
+          { id: 'other-1', type: 'function', function: { name: 'search_docs', arguments: '{}' } },
+        ],
+      }),
+    );
+    for (const [id, callId] of [
+      ['appr-1', 'call_cm_1'],
+      ['appr-2', 'call_cm_2'],
+    ] as const) {
+      ingestTurnEvent(state, {
+        type: 'tool.approval_required',
+        id,
+        createdAt,
+        threadId: ROOT_THREAD_ID,
+        sandboxSourceToolCallId: 'exec-1',
+        toolCalls: [
+          {
+            id: callId,
+            type: 'function',
+            function: { name: 'save_comment', arguments: '{}' },
+            toolInfo: { type: 'mcp', name: 'save_comment', serverId: 'srv-2', serverName: 'linear' },
+          },
+        ],
+      });
+    }
+
+    const { parts, codeModeParents } = buildRootAssistantFoldForIds(state, ['model-1']);
+
+    expect(parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))).toEqual([
+      'exec-1',
+      'call_cm_1',
+      'call_cm_2',
+      'other-1',
+    ]);
+    expect(codeModeParents).toEqual({ call_cm_1: 'exec-1', call_cm_2: 'exec-1' });
+  });
+
+  it('keeps a Code Mode call out of a later turn that did not make it', () => {
+    const state = seedCodeModeApproval();
+    // The turn that ran the exec keeps going, then the user sends another message.
+    ingestTurnEvent(state, modelMessage({ id: 'model-1b', threadId: ROOT_THREAD_ID, content: 'posted it' }));
+    ingestTurnEvent(state, modelMessage({ id: 'model-2', threadId: ROOT_THREAD_ID, content: 'anything else?' }));
+
+    const hasCodeModeCall = (ids: string[]): boolean =>
+      buildRootAssistantContentForIds(state, ids).some(
+        part => part.type === 'tool-call' && part.toolCallId === 'call_cm_1',
+      );
+
+    expect(hasCodeModeCall(['model-1', 'model-1b'])).toBe(true);
+    expect(hasCodeModeCall(['model-2'])).toBe(false);
+  });
+
+  it('a remembered allow finds the server and tool of a Code Mode call', () => {
+    const state = seedCodeModeApproval();
+
+    applyApprovalPoliciesToFold(state, [
+      { serverName: 'linear', name: 'save_comment', policy: { type: TOOL_APPROVAL_POLICY_ACTION_TYPE.ALLOW_SESSION } },
+    ]);
+
+    const bucket = state.threads.get(ROOT_THREAD_ID)!;
+    expect(bucket.pendingApprovals.has('call_cm_1')).toBe(false);
+    expect(bucket.approvalDecisions.get('call_cm_1')?.approved).toBe(true);
+  });
+
+  it('a Code Mode outcome retires the card even with no decision echo', () => {
+    const state = seedCodeModeApproval();
+    const bucket = state.threads.get(ROOT_THREAD_ID)!;
+    expect(bucket.pendingApprovals.has('call_cm_1')).toBe(true);
+
+    // The host settles these itself and never emits `user.tool_approval`, so the outcome has to
+    // clear the pending set or the composer keeps reporting a tool that needs input.
+    ingestTurnEvent(state, {
+      type: 'tool.response',
+      id: 'resp-cm',
+      createdAt,
+      threadId: ROOT_THREAD_ID,
+      toolCallId: 'call_cm_1',
+      content: '{"ok":true}',
+    });
+
+    expect(bucket.pendingApprovals.has('call_cm_1')).toBe(false);
+  });
+
+  it('a finished turn retires a Code Mode card whose outcome never arrived', () => {
+    const state = seedCodeModeApproval();
+    const bucket = state.threads.get(ROOT_THREAD_ID)!;
+    expect(bucket.pendingApprovals.has('call_cm_1')).toBe(true);
+
+    retireHarnessApprovals(state);
+
+    // Nobody can answer it once the turn is over, and a leftover entry would mark every later
+    // turn as needing input.
+    expect(bucket.pendingApprovals.has('call_cm_1')).toBe(false);
+  });
+
+  it('a Code Mode call resolves into a completed tool call once its outcome arrives', () => {
+    const state = seedCodeModeApproval();
+    recordToolApprovalInFold(state, { toolCallId: 'call_cm_1', approved: true });
+
+    ingestTurnEvent(state, {
+      type: 'tool.response',
+      id: 'resp-cm',
+      createdAt,
+      threadId: ROOT_THREAD_ID,
+      toolCallId: 'call_cm_1',
+      content: '{"ok":true}',
+    });
+
+    const codeModeCall = buildRootAssistantContent(state).find(
+      part => part.type === 'tool-call' && part.toolCallId === 'call_cm_1',
+    );
+    expect(codeModeCall).toMatchObject({ result: '{"ok":true}' });
+  });
+
   it('recordToolApprovalInFold resolves a pending approval on allow', () => {
     const state = seedPendingApproval();
     const bucket = state.threads.get(ROOT_THREAD_ID)!;
@@ -464,6 +763,21 @@ describe('foldPeerThreads', () => {
       throw new Error('expected a tool-call part');
     }
     expect(toolCall.approval?.approved).toBe(true);
+  });
+
+  it('stops waiting for approval once the call has a result', () => {
+    const state = seedPendingApproval();
+
+    ingestTurnEvent(state, {
+      type: 'tool.response',
+      id: 'resp-tool-1',
+      createdAt,
+      threadId: ROOT_THREAD_ID,
+      toolCallId: 'tool-1',
+      content: 'done',
+    });
+
+    expect(state.threads.get(ROOT_THREAD_ID)?.pendingApprovals.has('tool-1')).toBe(false);
   });
 
   it('resolves MCP policy targets on root and nested threads', () => {
@@ -529,6 +843,49 @@ describe('foldPeerThreads', () => {
         state,
         threadId: ROOT_THREAD_ID,
         toolCallId: 'toolu_deferred',
+      }),
+    ).toEqual({ serverName: 'linear', name: 'save_comment' });
+  });
+
+  it('uses resolved tool info from a deferred call final delta', () => {
+    const state = new PeerThreadFoldState();
+    const toolCallId = 'toolu_deferred';
+    const args = JSON.stringify({ mcp_server: 'linear', tool_name: 'save_comment' });
+    ingestStreamEvent(
+      state,
+      modelMessage({
+        id: 'deferred-stream',
+        threadId: ROOT_THREAD_ID,
+        toolCalls: [
+          {
+            id: toolCallId,
+            type: 'function',
+            function: { name: 'call_tool', arguments: args },
+            toolInfo: { type: 'truefoundry-system', name: 'call_tool' },
+          },
+        ],
+      }),
+    );
+    ingestStreamEvent(state, {
+      type: 'model.message.delta',
+      id: 'deferred-stream',
+      createdAt,
+      threadId: ROOT_THREAD_ID,
+      finishReason: 'tool_calls',
+      toolCalls: [
+        {
+          index: 0,
+          id: toolCallId,
+          toolInfo: { type: 'mcp', serverId: 'linear-id', serverName: 'linear', name: 'save_comment' },
+        },
+      ],
+    });
+
+    expect(
+      resolveToolApprovalPolicyTarget({
+        state,
+        threadId: ROOT_THREAD_ID,
+        toolCallId,
       }),
     ).toEqual({ serverName: 'linear', name: 'save_comment' });
   });
@@ -626,7 +983,7 @@ describe('foldPeerThreads', () => {
     );
   });
 
-  it('clears sibling pending approvals covered by a session policy', () => {
+  it('clears policy-covered approvals from their own approval events, not from the policy event', () => {
     const state = new PeerThreadFoldState();
     ingestTurnEvent(
       state,
@@ -674,11 +1031,33 @@ describe('foldPeerThreads', () => {
       ],
     });
 
-    applyApprovalPoliciesToFold(state, [
-      { serverName: 'linear', name: 'save_comment', policy: { type: TOOL_APPROVAL_POLICY_ACTION_TYPE.ALLOW_SESSION } },
-    ]);
+    ingestTurnEvent(state, {
+      type: EVENT_TYPE.USER_TOOL_APPROVAL_POLICY,
+      id: 'policy-both',
+      createdAt,
+      policies: [
+        {
+          serverName: 'linear',
+          name: 'save_comment',
+          policy: { type: TOOL_APPROVAL_POLICY_ACTION_TYPE.ALLOW_SESSION },
+        },
+      ],
+    });
 
     const bucket = state.threads.get(ROOT_THREAD_ID);
+    expect(bucket?.pendingApprovals.size).toBe(2);
+
+    for (const toolCallId of ['tool-a', 'tool-b']) {
+      ingestTurnEvent(state, {
+        type: EVENT_TYPE.USER_TOOL_APPROVAL,
+        id: `approval-${toolCallId}`,
+        createdAt,
+        threadId: ROOT_THREAD_ID,
+        toolCallId,
+        approval: { status: 'allow' },
+      });
+    }
+
     expect(bucket?.pendingApprovals.size).toBe(0);
     expect(bucket?.approvalDecisions.get('tool-a')?.approved).toBe(true);
     expect(bucket?.approvalDecisions.get('tool-b')?.approved).toBe(true);
@@ -735,7 +1114,7 @@ describe('foldPeerThreads', () => {
     expect(state.ingestedEventIds).toEqual(new Set(['mcp-continue-1', 'policy-1']));
   });
 
-  it('recordToolApprovalInFold synthesizes an error result on deny', () => {
+  it('recordToolApprovalInFold synthesizes a reason result on deny', () => {
     const state = seedPendingApproval();
 
     recordToolApprovalInFold(state, {
@@ -753,7 +1132,7 @@ describe('foldPeerThreads', () => {
     }
     expect(toolCall.approval?.approved).toBe(false);
     expect(toolCall.isError).toBe(true);
-    expect(toolCall.result).toEqual({ error: 'not allowed' });
+    expect(toolCall.result).toEqual({ reason: 'not allowed' });
   });
 
   it('gives create_sub_agent a truthy result after empty tool.response so aui marks it complete', () => {
@@ -1136,6 +1515,75 @@ describe('foldPeerThreads', () => {
     ]);
   });
 
+  it('leaves a compaction abandoned by steering on the cancelled turn', () => {
+    const state = new PeerThreadFoldState();
+    const trigger = {
+      type: 'context_threshold_exceeded' as const,
+      contextTokens: 90_000,
+      thresholdTokens: 80_000,
+    };
+    ingestTurnEvent(state, {
+      ...modelMessage({ id: 'm-before', threadId: ROOT_THREAD_ID, content: 'before' }),
+      createdAt: '2026-10-26T12:52:40.000Z',
+    });
+    ingestStreamEvent(state, {
+      type: 'thread.context_compaction_started',
+      id: 'comp-abandoned',
+      createdAt: '2026-10-26T12:52:50.000Z',
+      threadId: ROOT_THREAD_ID,
+      trigger,
+    });
+    ingestStreamEvent(state, {
+      type: 'thread.context_compaction_started',
+      id: 'comp-retry',
+      createdAt: '2026-10-26T12:53:00.000Z',
+      threadId: ROOT_THREAD_ID,
+      trigger,
+    });
+
+    const liveRetry = buildRootAssistantContentForIds(state, []);
+    expect(liveRetry).toHaveLength(1);
+    expect(liveRetry[0]).toMatchObject({
+      type: 'data',
+      name: CONTEXT_COMPACTION_DATA_NAME,
+      data: { status: 'running', started: { id: 'comp-retry' } },
+    });
+
+    ingestStreamEvent(state, {
+      type: 'thread.context_compaction_finished',
+      id: 'comp-retry-done',
+      createdAt: '2026-10-26T12:53:05.000Z',
+      threadId: ROOT_THREAD_ID,
+      trigger,
+      durationMs: 1000,
+      usage: { inputTokens: 1, outputTokens: 1 },
+    });
+    ingestTurnEvent(state, {
+      ...modelMessage({ id: 'm-after', threadId: ROOT_THREAD_ID, content: 'after steer' }),
+      createdAt: '2026-10-26T12:53:06.000Z',
+    });
+
+    const nextTurn = buildRootAssistantContentForIds(state, ['m-after']);
+    expect(nextTurn).toHaveLength(2);
+    expect(nextTurn[0]).toMatchObject({
+      type: 'data',
+      name: CONTEXT_COMPACTION_DATA_NAME,
+      data: { status: 'complete', started: { id: 'comp-retry' } },
+    });
+    expect(nextTurn[1]).toEqual({ type: 'text', text: 'after steer' });
+
+    state.parentTerminalStatus = 'cancelled';
+    state.settledTurnCompletedAtMs = Date.parse('2026-10-26T12:52:55.000Z');
+    const cancelledTurn = buildRootAssistantContentForIds(state, ['m-before']);
+    expect(cancelledTurn).toHaveLength(2);
+    expect(cancelledTurn[0]).toEqual({ type: 'text', text: 'before' });
+    expect(cancelledTurn[1]).toMatchObject({
+      type: 'data',
+      name: CONTEXT_COMPACTION_DATA_NAME,
+      data: { status: 'incomplete', reason: 'cancelled', started: { id: 'comp-abandoned' } },
+    });
+  });
+
   it('keeps an unpaired compaction after an earlier model message in scope', () => {
     const state = new PeerThreadFoldState();
     ingestTurnEvent(state, modelMessage({ id: 'm1', threadId: ROOT_THREAD_ID, content: 'before' }));
@@ -1213,6 +1661,108 @@ describe('foldPeerThreads', () => {
 
     state.settledTurnCompletedAtMs = Date.parse('2026-10-26T12:52:46.773Z');
     expect(buildRootAssistantContentForIds(state, [])).toEqual([]);
+  });
+
+  it('emits a thread.switch_model data part before the following model message', () => {
+    const state = new PeerThreadFoldState();
+    const switchEvent = {
+      type: EVENT_TYPE.THREAD_SWITCH_MODEL,
+      id: 'switch-1',
+      createdAt: '2026-10-26T12:52:50.000Z',
+      threadId: ROOT_THREAD_ID,
+      model: { name: 'openai/gpt-5.4', params: { reasoningEffort: 'medium' } },
+      decision: SWITCH_DECISION,
+    } as const;
+
+    expect(ingestStreamEvent(state, switchEvent)).toBe(true);
+
+    ingestTurnEvent(state, {
+      ...modelMessage({ id: 'm-after', threadId: ROOT_THREAD_ID, content: 'routed reply' }),
+      createdAt: '2026-10-26T12:52:51.000Z',
+    });
+
+    const parts = buildRootAssistantContentForIds(state, ['m-after']);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toEqual({
+      type: 'data',
+      name: EVENT_TYPE.THREAD_SWITCH_MODEL,
+      data: switchEvent,
+    });
+    expect(parts[1]).toEqual({ type: 'text', text: 'routed reply' });
+  });
+
+  it('does not attach a later thread.switch_model to an already finished turn', () => {
+    const state = new PeerThreadFoldState();
+    ingestTurnEvent(state, {
+      ...modelMessage({ id: 'm1', threadId: ROOT_THREAD_ID, content: 'turn one' }),
+      createdAt: '2026-10-26T12:52:46.767Z',
+    });
+    ingestStreamEvent(state, {
+      type: EVENT_TYPE.THREAD_SWITCH_MODEL,
+      id: 'switch-next',
+      createdAt: '2026-10-26T12:52:52.306Z',
+      threadId: ROOT_THREAD_ID,
+      model: { name: 'openai/gpt-5.4', params: { reasoningEffort: 'low' } },
+      decision: SWITCH_DECISION,
+    });
+
+    state.settledTurnCompletedAtMs = Date.parse('2026-10-26T12:52:46.773Z');
+    expect(buildRootAssistantContentForIds(state, ['m1'])).toEqual([{ type: 'text', text: 'turn one' }]);
+  });
+
+  it('emits thread.switch_model on a nested sub-agent message', () => {
+    const state = new PeerThreadFoldState();
+
+    ingestTurnEvent(
+      state,
+      modelMessage({
+        id: 'root-msg',
+        threadId: ROOT_THREAD_ID,
+        toolCalls: [
+          {
+            id: 'spawn-1',
+            type: 'function',
+            function: { name: 'create_sub_agent', arguments: '{}' },
+            toolInfo: { type: 'trueforge-system', name: 'create_sub_agent' },
+          },
+        ],
+      }),
+    );
+
+    ingestTurnEvent(
+      state,
+      threadCreated({
+        id: 't-created',
+        threadId: 'child-1',
+        title: 'Research agent',
+        agentInfo: { type: 'dynamic', name: 'researcher', input: 'do research' },
+        parent: { threadId: ROOT_THREAD_ID, toolCallId: 'spawn-1' },
+      }),
+    );
+
+    const switchEvent = {
+      type: EVENT_TYPE.THREAD_SWITCH_MODEL,
+      id: 'child-switch',
+      createdAt: '2026-10-26T12:52:50.000Z',
+      threadId: 'child-1',
+      model: { name: 'anthropic/claude-sonnet-4-6', params: { reasoningEffort: 'high' } },
+      decision: SWITCH_DECISION,
+    } as const;
+    expect(ingestStreamEvent(state, switchEvent)).toBe(true);
+
+    ingestTurnEvent(state, {
+      ...modelMessage({ id: 'child-msg', threadId: 'child-1', content: 'working' }),
+      createdAt: '2026-10-26T12:52:51.000Z',
+    });
+
+    const spawn = buildRootAssistantContent(state).find(part => part.type === 'tool-call');
+    if (spawn?.type !== 'tool-call') {
+      throw new Error('expected create_sub_agent tool-call');
+    }
+    expect(spawn.messages?.[0]?.content).toEqual([
+      { type: 'data', name: EVENT_TYPE.THREAD_SWITCH_MODEL, data: switchEvent },
+      { type: 'text', text: 'working' },
+    ]);
   });
 
   it('maps toolCallIds to the model.message that first emitted them', () => {

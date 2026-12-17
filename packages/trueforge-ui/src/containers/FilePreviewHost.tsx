@@ -1,14 +1,24 @@
 'use client';
 
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useMemo, useState } from 'react';
 
+import { useTrackAnalytics } from '../analytics/AnalyticsProvider.js';
+import { AnalyticsEvents } from '../analytics/events.js';
+import { auiButtonClass } from '../atoms/lib/buttonClasses.js';
+import { cn } from '../atoms/lib/cn.js';
 import { useCompactLayout } from '../atoms/lib/CompactLayoutContext.js';
 import { useIsMobile } from '../atoms/lib/useIsMobile.js';
-import { useFilePreview } from '../filePreview/FilePreviewContext.js';
-import { clampPreviewWidth, defaultPreviewWidth } from '../filePreview/previewPaneWidth.js';
+import { LightTooltip } from '../atoms/primitives/Tooltip.js';
+import { useFilePreview, type SandboxFilePreviewTarget } from '../filePreview/FilePreviewContext.js';
+import { folderFileTarget } from '../filePreview/folderFileTarget.js';
+import { clampPreviewWidth, defaultPreviewWidth, sessionArtifactsReservedPx } from '../filePreview/previewPaneWidth.js';
 import { useLoadedFilePreview } from '../filePreview/useLoadedFilePreview.js';
+import { useCanManageArtifact } from '../hooks/useCanManageArtifact.js';
+import { Icon } from '../icons/Icon.js';
 import { useSlot } from '../theme/SlotsProvider.js';
 import { filenameFromPath, triggerBrowserDownload } from '../utils/triggerBrowserDownload.js';
+import { FilePreviewFolderBrowserContainer } from './FilePreviewFolderBrowserContainer.js';
+import { useSessionArtifactsVisible } from './SessionArtifactsContainer.js';
 import { useToasterOptional } from './ToasterContainer.js';
 
 const PREVIEW_WIDTH_KEY = 'trueforge.file-preview-width';
@@ -32,38 +42,84 @@ function storePreviewWidth(widthPx: number) {
   }
 }
 
+/** The one file the panel previews: the target itself, or the file open in its folder (its entry file until another is picked). */
+function activeFileTarget(
+  target: SandboxFilePreviewTarget | null,
+  selectedPath: string | null,
+): SandboxFilePreviewTarget | null {
+  if (target?.folder == null) return target;
+  if (selectedPath == null) return null;
+  return folderFileTarget({ target, folder: target.folder, path: selectedPath });
+}
+
+export type FilePreviewHostProps = {
+  /** Fill the parent container instead of rendering as a resizable side pane. */
+  fillContainer?: boolean;
+  /** Portal target when expanded to full page (e.g. the layout main pane next to the sidebar). */
+  fullPagePortalTarget?: HTMLElement | null;
+};
+
 /** Side pane, or a preview that fills the chat column without covering the app sidebar. */
-export function FilePreviewHost() {
+export function FilePreviewHost({ fillContainer = false, fullPagePortalTarget }: FilePreviewHostProps = {}) {
   const preview = useFilePreview();
   const FilePreviewPanel = useSlot('FilePreviewPanel');
+  const ShareArtifactDialog = useSlot('ShareArtifactDialog');
   const compact = useCompactLayout();
   const isMobile = useIsMobile();
   const toaster = useToasterOptional();
+  const track = useTrackAnalytics();
+  const canManageArtifact = useCanManageArtifact(preview.target?.artifact);
+  const artifactsListOpen = useSessionArtifactsVisible();
   const [reloadToken, setReloadToken] = useState(0);
   const [downloadBusy, setDownloadBusy] = useState(false);
   const [widthPx, setWidthPx] = useState<number | null>(readStoredPreviewWidth);
-  const loaded = useLoadedFilePreview(preview.target, reloadToken);
   const target = preview.target;
-  const placement = preview.presentation === 'full' ? 'full' : compact || isMobile ? 'overlay' : 'side';
+  const targetKey = target == null ? null : `${target.turnId}:${target.path}`;
+  const [selection, setSelection] = useState<{ targetKey: string; path: string } | null>(null);
+  // A pick belongs to the preview it was made in. It is dropped once that preview closes or another opens, so
+  // reopening the same folder starts on its entry file, which the freshly mounted tree reveals.
+  if (selection != null && selection.targetKey !== targetKey) setSelection(null);
+  const picked = selection != null && selection.targetKey === targetKey ? selection.path : null;
+  const selectedPath = picked ?? target?.folder?.entryPoint ?? null;
+  const activeTarget = useMemo(() => activeFileTarget(target, selectedPath), [target, selectedPath]);
+  const loaded = useLoadedFilePreview(activeTarget, reloadToken);
+  const placement =
+    preview.presentation === 'full' ? 'full' : fillContainer ? 'fill' : compact || isMobile ? 'overlay' : 'side';
 
   useLayoutEffect(() => {
     if (target == null || placement !== 'side') return;
-    const rowWidth = document.querySelector('[data-slot="aui_file-preview-row"]')?.getBoundingClientRect().width ?? 0;
+    const row = document.querySelector('[data-slot="aui_file-preview-row"]');
+    const rowWidth = row?.getBoundingClientRect().width ?? 0;
     if (rowWidth <= 0) return;
-    const next = widthPx == null ? defaultPreviewWidth(rowWidth) : clampPreviewWidth({ requested: widthPx, rowWidth });
+    const reservedPx = sessionArtifactsReservedPx(row);
+    const next = clampPreviewWidth({
+      requested: widthPx ?? defaultPreviewWidth(rowWidth),
+      rowWidth,
+      reservedPx,
+    });
     if (widthPx == null || Math.abs(next - widthPx) > 1) setWidthPx(next);
-  }, [placement, target, widthPx]);
+  }, [artifactsListOpen, placement, target, widthPx]);
 
   if (target == null) return null;
-  const canRetry = loaded.view.status === 'error';
+  const shareArtifact = target.artifact;
+  const reload = () => {
+    track(AnalyticsEvents.FilePreview.RELOADED);
+    setReloadToken(token => token + 1);
+  };
+
+  const handleSelectFile = (path: string) => {
+    if (targetKey == null) return;
+    track(AnalyticsEvents.FilePreview.FOLDER_FILE_SELECTED);
+    setSelection({ targetKey, path });
+  };
 
   const handleDownload = () => {
-    if (downloadBusy) return;
+    if (downloadBusy || activeTarget == null) return;
     setDownloadBusy(true);
     void (async () => {
       try {
-        const blob = loaded.blob ?? (await target.load());
-        triggerBrowserDownload(blob, filenameFromPath(target.path));
+        const blob = loaded.blob ?? (await activeTarget.load());
+        triggerBrowserDownload(blob, filenameFromPath(activeTarget.path));
       } catch (error) {
         if (toaster != null) toaster.showError(error);
         else console.error('Failed to download sandbox file', error);
@@ -73,16 +129,64 @@ export function FilePreviewHost() {
     })();
   };
 
-  return (
+  const { folder } = target;
+  // Fill without a portal target is already the whole drawer; expand would not change the layout.
+  const canExpandFullPage = !fillContainer || fullPagePortalTarget != null;
+  // The previewed artifact decides Share, not the active chat session: the library opens artifacts of any session.
+  const shareControl =
+    shareArtifact == null || !canManageArtifact ? undefined : (
+      <LightTooltip title="Share" side="bottom">
+        <span className="inline-flex">
+          <ShareArtifactDialog
+            artifact={shareArtifact}
+            trigger={
+              <button
+                type="button"
+                aria-label={`Share ${shareArtifact.name}`}
+                className={auiButtonClass({ variant: 'ghost', size: 'icon', className: 'h-7 w-7' })}
+              >
+                <Icon name="share" size={14} />
+              </button>
+            }
+          />
+        </span>
+      </LightTooltip>
+    );
+  // Chat side pane leaves the flex flow when full (`absolute`). Keep its width so chat/artifacts
+  // do not expand, otherwise minimize clip-path ends on a layout that has already shifted (jitter).
+  const reserveSideSlot = placement === 'full' && !fillContainer && !compact && !isMobile;
+  const panel = (
     <FilePreviewPanel
-      name={target.name}
+      name={folder == null || selectedPath == null ? target.name : filenameFromPath(selectedPath)}
       placement={placement}
       view={loaded.view}
       onClose={preview.close}
       onDownload={handleDownload}
-      onEnterFullPage={() => preview.setPresentation('full')}
-      onExitFullPage={() => preview.setPresentation('panel')}
+      onReload={reload}
       downloadBusy={downloadBusy}
+      {...(shareControl === undefined ? {} : { shareControl })}
+      {...(canExpandFullPage
+        ? {
+            onEnterFullPage: () => preview.setPresentation('full'),
+            onExitFullPage: () => preview.setPresentation('panel'),
+          }
+        : {})}
+      {...(fullPagePortalTarget !== undefined ? { fullPagePortalTarget } : {})}
+      {...(folder == null
+        ? {}
+        : {
+            folder: {
+              browser: (
+                <FilePreviewFolderBrowserContainer
+                  key={targetKey}
+                  folder={folder}
+                  selectedPath={selectedPath}
+                  onSelect={handleSelectFile}
+                />
+              ),
+              fileOpen: selectedPath != null,
+            },
+          })}
       {...(placement === 'side' && widthPx != null ? { widthPx } : {})}
       {...(placement === 'side'
         ? {
@@ -92,7 +196,20 @@ export function FilePreviewHost() {
             },
           }
         : {})}
-      {...(canRetry ? { onRetry: () => setReloadToken(token => token + 1) } : {})}
     />
+  );
+
+  return (
+    <>
+      {reserveSideSlot ? (
+        <div
+          aria-hidden
+          data-slot="aui_file-preview-slot"
+          className={cn('pointer-events-none invisible h-full shrink-0', widthPx == null && 'w-1/2')}
+          style={widthPx != null ? { width: `${widthPx}px` } : undefined}
+        />
+      ) : null}
+      {panel}
+    </>
   );
 }

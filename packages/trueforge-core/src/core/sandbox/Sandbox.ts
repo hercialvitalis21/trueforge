@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { InstructionBuilder } from '../InstructionBuilder';
 import { estimateTokensForString } from '../llm/usage';
 import type { MappedMCPTool } from '../mcp/convertMCPServers';
-import { toolResultResponse, type CallToolResponse, type IToolSet } from '../mcp/IMCPServer';
+import { toolResultResponse, type CallToolResponse, type IToolSet, type ToolCallContext } from '../mcp/IMCPServer';
 import { defineTool, LocalToolMCP } from '../mcp/LocalToolMCP';
 import {
   DEFERRED_TOOLS_SERVER_ID,
@@ -15,11 +15,37 @@ import {
 } from '../runtime/DeferredTool';
 import type { AgentTracing } from '../tracing/AgentTracing';
 import { extractErrorLogFields } from '../util/errorLogFields';
+import {
+  ARTIFACT_DOWNLOAD_EXEC_TIMEOUT_SECONDS,
+  ARTIFACT_METADATA_EXEC_TIMEOUT_SECONDS,
+  ARTIFACT_TRANSFER_MAX_OUTPUT_BYTES,
+  ARTIFACT_UPLOAD_EXEC_TIMEOUT_SECONDS,
+  ArtifactDirMetadataSchema,
+  artifactDownloadRequestPath,
+  ArtifactDownloadResultSchema,
+  artifactDownloadsDir,
+  artifactDownloadUrlsEnvVar,
+  artifactPullDir,
+  artifactPullStagingDir,
+  artifactUploadRequestPath,
+  ArtifactUploadResultSchema,
+  buildArtifactDownloadRequest,
+  buildArtifactMetadataCommand,
+  buildArtifactRequestCommand,
+  buildArtifactUploadRequestFile,
+  type ArtifactDirMetadata,
+  type ArtifactDownloadRequest,
+  type ArtifactDownloadResult,
+  type ArtifactUploadRequest,
+  type ArtifactUploadResult,
+} from './artifacts/artifactTransfer';
+import { CodeModeApprovalBroker } from './codeMode/CodeModeApprovalBroker';
 import { CodeModeDispatcher } from './codeMode/CodeModeDispatcher';
 import { type CodeModeClientInstall, type CodeModeTransport } from './codeMode/CodeModeTransport';
 import { ensureExecSuccess, shellEscape, type SandboxProvider } from './provider/Provider';
 import { SandboxNotAvailableError, validateNoPathTraversal } from './SandboxErrors';
 import { formatSandboxId, rawSandboxId } from './sandboxRef';
+import { sandboxScripts } from './sandboxScripts.gen';
 // Import submodules, not the ./skills barrel, to avoid a cycle (the mounters import from Sandbox).
 import { dirname, join, relative } from 'node:path/posix';
 import type { ISkillMounter } from './skills/ISkillMounter';
@@ -38,7 +64,7 @@ export interface SandboxInfo {
 // Downloader/setup scripts can run longer than a normal exec.
 export const SKILL_DOWNLOAD_TIMEOUT_SECONDS = 180;
 
-// Keeps the sandbox-side NATS wait longer than the host's own MCP deadline, so the host
+// Keeps the sandbox-side bridge wait longer than the host's own deadlines, so the host
 // surfaces the real MCP error instead of the bridge client giving up first.
 const NATS_REQUEST_TIMEOUT_BUFFER_SECONDS = 30;
 
@@ -79,6 +105,31 @@ function buildGitCredentialHelperEnv(credentialsPath: string): Record<string, st
   };
 }
 
+interface ArtifactTransferPaths {
+  scriptPath: string;
+  artifactsDir: string;
+}
+
+export interface ArtifactTransferRun<T> {
+  result: T;
+  sandboxInfo: SandboxInfo;
+  // True on the call that created the sandbox.
+  sandboxCreated: boolean;
+}
+
+/** A transfer that failed after the sandbox was ready, so callers can still record a newly created sandbox. */
+export class ArtifactTransferError extends Error {
+  readonly sandboxInfo: SandboxInfo;
+  readonly sandboxCreated: boolean;
+
+  constructor(params: { sandboxInfo: SandboxInfo; sandboxCreated: boolean; cause: unknown }) {
+    super(params.cause instanceof Error ? params.cause.message : String(params.cause), { cause: params.cause });
+    this.name = 'ArtifactTransferError';
+    this.sandboxInfo = params.sandboxInfo;
+    this.sandboxCreated = params.sandboxCreated;
+  }
+}
+
 export interface SandboxStoredFile {
   filePath: string;
   sandboxCreated?: SandboxInfo | undefined;
@@ -97,10 +148,12 @@ export interface SandboxOptions<TEnvironment = undefined> {
   /** Pre-resolved credential-store file content (null = clear / no git auth). */
   resolvedGitCredentialsContent?: string | null | undefined;
   /**
-   * Blocks destructive tools in code mode so they go through the approval flow
-   * instead. Must be `true` — approvals are always enabled (the kill switch is gone).
+   * When false, a Code Mode call that needs approval is refused. When true, the call waits on a
+   * decision instead. Also used for timeout floors at construction.
    */
-  blockDestructiveToolsInCodeMode: true;
+  codeModeApprovalsEnabled: boolean;
+  /** How long a gated Code Mode call waits for a decision before it fails. */
+  codeModeApprovalTimeoutMs: number;
   /** Used to derive the Code Mode NATS wait as request + connect. */
   mcpRequestTimeoutMs: number;
   mcpConnectTimeoutMs: number;
@@ -147,6 +200,7 @@ function injectMCPClientEnv(params: {
   mcpServers: Record<string, SandboxMcpServerConfig>;
   codeModeEnv?: Record<string, string> | undefined;
   mcpClientInstall?: CodeModeClientInstall | undefined;
+  sandboxToolCallId: string;
 }): Record<string, string> {
   const codeModeEnv = params.codeModeEnv ?? {};
   const hasCodeModeTransport = Object.keys(codeModeEnv).length > 0;
@@ -165,9 +219,9 @@ function injectMCPClientEnv(params: {
       // W3C trace context captured per-exec so each Code Mode request carries the originating
       // Sandbox: exec span as parent.
       ...injectTraceContextEnv(),
+      // One dispatcher serves every concurrent exec, so the script names the exec that started it.
+      TFY_CM_SANDBOX_TOOL_CALL_ID: params.sandboxToolCallId,
     }),
-    // Approvals are always enabled: destructive tools cannot run in code mode.
-    TFY_ENABLE_AGENT_APPROVALS: 'true',
   };
 }
 
@@ -217,13 +271,24 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
   private sandboxInitPromise?: Promise<void> | undefined;
   private codeExecToolSets: readonly IToolSet[] = [];
   private readonly fileDownloadEnabled: boolean;
+  /** True when gated Code Mode calls wait for a decision instead of being refused. */
+  readonly codeModeApprovalsEnabled: boolean;
+  /** How long a gated Code Mode call waits for a decision before it fails. */
+  readonly codeModeApprovalTimeoutMs: number;
   private readonly requestTimeoutSeconds: number;
+  /** Undefined leaves the provider default alone. */
+  private readonly execTimeoutSeconds: number | undefined;
   private readonly skillMounter?: ISkillMounter | undefined;
   private cachedSkillsSection?: string | undefined;
   private readonly logger: Logger;
   // Pre-resolved credential-store file content (null = clear / no git auth).
   private readonly resolvedGitCredentialsContent: string | null;
   private codeModeDispatcher: CodeModeDispatcher | undefined;
+  /**
+   * Present once Code Mode is configured with approvals on. Sandbox owns construction/close;
+   * the orchestrator holds the same reference to drain, settle, and cancel.
+   */
+  codeModeApprovalBroker: CodeModeApprovalBroker | undefined = undefined;
   private codeModeTransport: CodeModeTransport | undefined;
   /** Cached from transport.getClientInstall after sandbox init (when Code Mode is configured). */
   private mcpClientInstall: CodeModeClientInstall | undefined;
@@ -233,7 +298,7 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
       name: SANDBOX_EXEC_TOOL_NAME,
       description: SANDBOX_EXEC_DESCRIPTION,
       schema: sandboxExecSchema,
-      handler: input => this.handleExec(input),
+      handler: (input, context) => this.runExec(input, context),
     }),
   ];
 
@@ -247,8 +312,20 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
     this.existingSandboxId = options.existingSandboxId;
     this.skillMounter = options.skillMounter;
     this.fileDownloadEnabled = options.fileDownloadEnabled ?? false;
+    this.codeModeApprovalsEnabled = options.codeModeApprovalsEnabled;
+    this.codeModeApprovalTimeoutMs = options.codeModeApprovalTimeoutMs;
     const mcpBoundTimeoutMs = options.mcpRequestTimeoutMs + options.mcpConnectTimeoutMs;
-    this.requestTimeoutSeconds = Math.ceil(mcpBoundTimeoutMs / 1000) + NATS_REQUEST_TIMEOUT_BUFFER_SECONDS;
+    // A gated call is answered on the same request it was made on, so the wait covers the whole
+    // decision window and then the call the allow replays.
+    const approvalBoundMs = this.codeModeApprovalsEnabled ? this.codeModeApprovalTimeoutMs : 0;
+    this.requestTimeoutSeconds =
+      Math.ceil((mcpBoundTimeoutMs + approvalBoundMs) / 1000) + NATS_REQUEST_TIMEOUT_BUFFER_SECONDS;
+    // The exec has to outlive the bridge request it contains, which already covers the whole
+    // decision window and the MCP call an allow replays. Raising it is a floor, never a cut: an
+    // operator who configured a longer provider timeout keeps it.
+    this.execTimeoutSeconds = this.codeModeApprovalsEnabled
+      ? Math.max(options.provider.defaultExecTimeoutSeconds, this.requestTimeoutSeconds)
+      : undefined;
     this.logger = options.logger.child({ module: 'Sandbox' });
     this.resolvedGitCredentialsContent = options.resolvedGitCredentialsContent ?? null;
 
@@ -280,6 +357,12 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
     return this.tools;
   }
 
+  /** True once `configureCodeMode` mounted at least one MCP tool set on this sandbox. */
+  get isCodeModeConfigured(): boolean {
+    return this.codeModeDispatcher !== undefined;
+  }
+
+  /** Mounts Code Mode for this turn. Creates the approval broker when approvals are enabled. */
   configureCodeMode(servers: readonly IToolSet[]): void {
     if (!servers.length) {
       return;
@@ -288,7 +371,14 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
       throw new Error('Code Mode is already configured for this Sandbox');
     }
     this.codeExecToolSets = servers;
-    this.codeModeDispatcher = new CodeModeDispatcher({ toolSets: servers, logger: this.logger });
+    this.codeModeApprovalBroker = this.codeModeApprovalsEnabled
+      ? new CodeModeApprovalBroker({ approvalTimeoutMs: this.codeModeApprovalTimeoutMs })
+      : undefined;
+    this.codeModeDispatcher = new CodeModeDispatcher({
+      toolSets: servers,
+      approvalsEnabled: this.codeModeApprovalsEnabled,
+      logger: this.logger,
+    });
     this.codeModeTransport = this.provider.createCodeModeTransport();
   }
 
@@ -386,9 +476,7 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
       return;
     }
 
-    builder.addSection(
-      SANDBOX_MCP_REMINDER_TAG,
-      dedent`
+    const usage = dedent`
         The following MCP servers are accessible for Code Mode from ${SANDBOX_EXEC_TOOL_NAME} via the pre-installed mcp_client module: ${toolSetNames}
         Tool and functions are same.
         Tool and MCP tools are same.
@@ -442,6 +530,23 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
           result2 = await call_tool("{server}", "{tool2}", body={"param2": result1["value1"]}) # Here we need outputSchema to know value1 exists.
           print(result2) # Note in this case, we do not need outputSchema of result2 as we are not using any fields.
 
+        The Agent MUST NOT fan out a large number of concurrent calls to the same MCP server.
+        Every call goes over one bridge request to the host and then to that server, so a wide
+        asyncio.gather is slower than it looks and can trip the server's own rate limits.
+        The Agent MUST call sequentially, or bound concurrency to a few calls at a time.
+
+           Code:  # Never do this for a large list.
+                  results = await asyncio.gather(*[call_tool("{server}", "{tool_a}", body={"id": i}) for i in ids])
+
+                  # Do this instead.
+                  limit = asyncio.Semaphore(4)
+                  async def fetch(i):
+                      async with limit:
+                          return await call_tool("{server}", "{tool_a}", body={"id": i})
+                  results = await asyncio.gather(*[fetch(i) for i in ids])
+        `;
+
+    const antiPatterns = dedent`
         The Agent MUST NOT use Code Mode just to print the full raw response of a tool. The Agent MUST call the tool directly in this case, there are other mechanisms in place to ensure
         large tool call outputs are not loaded in context.
         
@@ -454,8 +559,41 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
         print(result["a"][:100]) # Never do this. Call tool without Code Mode.
 
         mcp-client call-tool {server} {tool} '{"param":"value"}' > data && cat data # Never do this. Call tool without Code Mode.
-        `,
+        `;
+
+    builder.addSection(
+      SANDBOX_MCP_REMINDER_TAG,
+      [usage, this.renderCodeModeApprovalGuidance(), antiPatterns].filter(part => part !== '').join('\n\n'),
     );
+  }
+
+  /** Empty while approvals are off: a gated tool is refused outright, so there is nothing to wait on. */
+  private renderCodeModeApprovalGuidance(): string {
+    if (!this.codeModeApprovalsEnabled) {
+      return '';
+    }
+    return dedent`
+        A tool that needs approval waits on a person, so it is the one case where the Agent MUST
+        start the calls together instead of sequentially: the user then answers them in one sitting.
+        The Agent MUST NOT await one approval-gated call before starting the next, and MUST keep
+        the group small.
+
+           Code:  # Approval-gated calls: start them all, then await as a group.
+                  results = await asyncio.gather(*[call_tool("{server}", "{tool_a}", body=b) for b in bodies])
+
+        A refused call is an answer, not a failure: it returns a \`ToolCallDenied\` instead of
+        raising, the tool never ran, and the rest of the script still works. The Agent MUST check
+        for it before using a result from an approval-gated call, and MUST report what the user
+        declined rather than retrying it or treating it as a broken tool. \`cause\` may be "user",
+        "expired", "run_ended", or "turn_ended"; scripts can ignore it and only check the type.
+
+           Code:  from mcp_client import call_tool, ToolCallDenied
+                  result = await call_tool("{server}", "{tool_a}", body={"param1": "value1"})
+                  if isinstance(result, ToolCallDenied):
+                      print(f"not done: {result.reason}")
+                  else:
+                      print(result["b"])
+        `;
   }
 
   private get requiredSandboxInfo(): SandboxInfo {
@@ -541,7 +679,30 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
     }
   }
 
-  private async handleExec(input: SandboxExecInput): Promise<CallToolResponse> {
+  /**
+   * Brackets one exec so Code Mode can attribute the script's bridged calls to it, and so
+   * anything the script left waiting on approval is released when the script is gone.
+   */
+  private async runExec(input: SandboxExecInput, context?: ToolCallContext): Promise<CallToolResponse> {
+    // Every exec comes from a model tool call. Without its ids a gated script has no thread to
+    // raise its card in.
+    if (context === undefined) {
+      throw new Error('Sandbox exec requires a tool call id and a thread id');
+    }
+    const { toolCallId: sandboxToolCallId, threadId } = context;
+    this.codeModeDispatcher?.beginExec({
+      sandboxToolCallId,
+      threadId,
+      approvals: this.codeModeApprovalBroker ?? null,
+    });
+    try {
+      return await this.handleExec(input, sandboxToolCallId);
+    } finally {
+      this.codeModeDispatcher?.endExec(sandboxToolCallId);
+    }
+  }
+
+  private async handleExec(input: SandboxExecInput, sandboxToolCallId: string): Promise<CallToolResponse> {
     let sandboxInfo: SandboxInfo;
     let sandboxCreated: SandboxInfo | undefined;
     try {
@@ -570,6 +731,7 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
       mcpServers: this.buildMcpServersEnvelope(),
       codeModeEnv,
       mcpClientInstall: this.mcpClientInstall,
+      sandboxToolCallId,
     });
     const gitAuthEnv =
       this.resolvedGitCredentialsContent !== null
@@ -583,6 +745,7 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
         command: input.command,
         cwd: input.cwd,
         env,
+        timeoutSeconds: this.execTimeoutSeconds,
       });
 
       return {
@@ -590,7 +753,7 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
           content: [{ type: 'text', text: JSON.stringify(result) }],
           isError: !result.success,
         },
-        wasInitialized: undefined,
+        newConnectionInfo: undefined,
         sandboxCreated: sandboxCreatedFlag,
         sandboxInfo,
       };
@@ -608,6 +771,7 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
           mcpServers: this.buildMcpServersEnvelope(),
           codeModeEnv: retryCodeModeEnv,
           mcpClientInstall: this.mcpClientInstall,
+          sandboxToolCallId,
         }),
         ...(this.resolvedGitCredentialsContent !== null
           ? buildGitCredentialHelperEnv(this.provider.getGitCredentialsPath(recreatedRawId))
@@ -618,13 +782,14 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
         command: input.command,
         cwd: input.cwd,
         env: retryEnv,
+        timeoutSeconds: this.execTimeoutSeconds,
       });
       return {
         result: {
           content: [{ type: 'text', text: JSON.stringify(retryResult) }],
           isError: !retryResult.success,
         },
-        wasInitialized: undefined,
+        newConnectionInfo: undefined,
         sandboxCreated: true,
         sandboxInfo: recreated.sandboxInfo,
       };
@@ -669,7 +834,7 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
     };
   }
 
-  async writeArtifact(input: {
+  async writeToolResultDump(input: {
     fileName: string;
     content: Buffer;
     sourceTool?: MappedMCPTool | undefined;
@@ -689,7 +854,145 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
   }
 
   /**
-   * Upload the MCP client Python script to the sandbox on the first tool call.
+   * Measures the file at `path`, or every regular file under it when it is a directory (size + sha256);
+   * symlinks and special files are skipped.
+   */
+  async gatherArtifactDirMetadata(path: string): Promise<ArtifactTransferRun<ArtifactDirMetadata>> {
+    return this.runArtifactTransferScript({
+      schema: ArtifactDirMetadataSchema,
+      command: paths => buildArtifactMetadataCommand({ ...paths, path }),
+      requestFile: undefined,
+      env: undefined,
+      timeoutSeconds: ARTIFACT_METADATA_EXEC_TIMEOUT_SECONDS,
+    });
+  }
+
+  /**
+   * Uploads files to presigned URLs from the sandbox. The request file holds the URLs; it is
+   * deleted when the script reads it and again after the run.
+   */
+  async uploadArtifactFiles(input: {
+    requestId: string;
+    request: ArtifactUploadRequest;
+  }): Promise<ArtifactTransferRun<ArtifactUploadResult>> {
+    return this.runArtifactTransferScript({
+      schema: ArtifactUploadResultSchema,
+      requestFile: ({ artifactsDir }) => ({
+        remotePath: artifactUploadRequestPath({ artifactsDir, requestId: input.requestId }),
+        content: buildArtifactUploadRequestFile(input.request),
+      }),
+      command: ({ scriptPath, artifactsDir }) =>
+        buildArtifactRequestCommand({
+          scriptPath,
+          mode: 'upload',
+          requestPath: artifactUploadRequestPath({ artifactsDir, requestId: input.requestId }),
+        }),
+      env: undefined,
+      timeoutSeconds: ARTIFACT_UPLOAD_EXEC_TIMEOUT_SECONDS,
+    });
+  }
+
+  /**
+   * Downloads files from presigned URLs into `downloads/{artifactId}` under the sandbox's artifacts dir,
+   * replacing any earlier pull of that artifact only once every file has downloaded. The URLs are passed only
+   * through the exec's env; the request file is deleted when the script reads it and again after the run.
+   */
+  async downloadArtifactFiles(input: {
+    requestId: string;
+    artifactId: string;
+    request: ArtifactDownloadRequest;
+  }): Promise<ArtifactTransferRun<ArtifactDownloadResult>> {
+    const { requestId, artifactId, request } = input;
+    const prepare = ({ artifactsDir }: ArtifactTransferPaths) =>
+      buildArtifactDownloadRequest({
+        requestId,
+        basePath: artifactPullDir({ artifactsDir, artifactId }),
+        stagingPath: artifactPullStagingDir({ artifactsDir, artifactId, requestId }),
+        request,
+      });
+    return this.runArtifactTransferScript({
+      schema: ArtifactDownloadResultSchema,
+      requestFile: paths => ({
+        remotePath: artifactDownloadRequestPath({ artifactsDir: paths.artifactsDir, requestId }),
+        content: prepare(paths).content,
+      }),
+      command: ({ scriptPath, artifactsDir }) =>
+        buildArtifactRequestCommand({
+          scriptPath,
+          mode: 'download',
+          requestPath: artifactDownloadRequestPath({ artifactsDir, requestId }),
+          urlsEnvVar: artifactDownloadUrlsEnvVar(requestId),
+          stagingPath: artifactPullStagingDir({ artifactsDir, artifactId, requestId }),
+        }),
+      env: paths => prepare(paths).env,
+      timeoutSeconds: ARTIFACT_DOWNLOAD_EXEC_TIMEOUT_SECONDS,
+    });
+  }
+
+  private async runArtifactTransferScript<T>(input: {
+    schema: z.ZodType<T>;
+    requestFile: ((paths: ArtifactTransferPaths) => { remotePath: string; content: Buffer }) | undefined;
+    command: (paths: ArtifactTransferPaths) => string;
+    env: ((paths: ArtifactTransferPaths) => Record<string, string>) | undefined;
+    timeoutSeconds: number;
+  }): Promise<ArtifactTransferRun<T>> {
+    const { sandboxInfo, sandboxCreated } = await this.ensureReadySandbox();
+    const created = sandboxCreated !== undefined;
+    try {
+      const result = await this.execArtifactTransferScript({
+        ...input,
+        sandboxId: this.providerSandboxId(sandboxInfo.sandbox_id),
+      });
+      return { result, sandboxInfo, sandboxCreated: created };
+    } catch (error) {
+      throw new ArtifactTransferError({ sandboxInfo, sandboxCreated: created, cause: error });
+    }
+  }
+
+  private async execArtifactTransferScript<T>(input: {
+    sandboxId: string;
+    schema: z.ZodType<T>;
+    requestFile: ((paths: ArtifactTransferPaths) => { remotePath: string; content: Buffer }) | undefined;
+    command: (paths: ArtifactTransferPaths) => string;
+    env: ((paths: ArtifactTransferPaths) => Record<string, string>) | undefined;
+    timeoutSeconds: number;
+  }): Promise<T> {
+    const { sandboxId } = input;
+    const paths: ArtifactTransferPaths = {
+      scriptPath: this.provider.getArtifactTransferPath(sandboxId),
+      artifactsDir: this.provider.getArtifactsDir(sandboxId),
+    };
+    const requestFile = input.requestFile?.(paths);
+    if (requestFile !== undefined) {
+      await this.provider.uploadFile({ sandboxId, ...requestFile });
+    }
+    const run = await this.provider.exec({
+      sandboxId,
+      command: input.command(paths),
+      env: input.env?.(paths),
+      timeoutSeconds: input.timeoutSeconds,
+    });
+    if (!run.success) {
+      throw new Error(run.error);
+    }
+    if (Buffer.byteLength(run.response.result, 'utf-8') > ARTIFACT_TRANSFER_MAX_OUTPUT_BYTES) {
+      throw new Error(`artifact transfer output exceeds ${String(ARTIFACT_TRANSFER_MAX_OUTPUT_BYTES)} bytes`);
+    }
+    // Exit 1 still prints a result (reading the dir or a transfer failed); anything else is a script error.
+    if (run.response.exitCode !== 0 && run.response.exitCode !== 1) {
+      throw new Error(`artifact transfer failed (exit code ${String(run.response.exitCode)}): ${run.response.result}`);
+    }
+    let output: unknown;
+    try {
+      output = JSON.parse(run.response.result);
+    } catch (e) {
+      throw new Error(`artifact transfer returned invalid output: ${run.response.result}`, { cause: e });
+    }
+    return input.schema.parse(output);
+  }
+
+  /**
+   * Upload the MCP client and artifact transfer scripts to the sandbox on the first tool call.
    * The sandbox filesystem is persistent within a session, so this only needs to run once.
    */
   private async ensureSandboxInitialized(): Promise<void> {
@@ -715,13 +1018,21 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
     const fileUploadsDir = this.provider.getFileUploadsDir(sandboxId);
     const skillsDir = this.provider.getSkillsDir(sandboxId);
     const toolResultDumpDir = this.provider.getToolResultDumpDir(sandboxId);
+    const artifactsDownloadsDir = artifactDownloadsDir(this.provider.getArtifactsDir(sandboxId));
 
-    this.logger.info('Uploading MCP client script and preparing skills directory in sandbox');
+    this.logger.info(
+      'Uploading MCP client and artifact transfer scripts and preparing skills and artifacts directories in sandbox',
+    );
 
     this.mcpClientInstall = this.codeModeTransport?.getClientInstall({ sandboxId });
     const install = this.mcpClientInstall;
 
-    const dirs = [shellEscape(fileUploadsDir), shellEscape(toolResultDumpDir), shellEscape(skillsDir)];
+    const dirs = [
+      shellEscape(fileUploadsDir),
+      shellEscape(toolResultDumpDir),
+      shellEscape(skillsDir),
+      shellEscape(artifactsDownloadsDir),
+    ];
     if (install !== undefined) {
       const { pythonPath, binDir } = mcpClientLayout(install.remotePath);
       dirs.push(shellEscape(pythonPath));
@@ -731,6 +1042,12 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
       }
     }
     ensureExecSuccess(await this.provider.exec({ sandboxId, command: `mkdir -p ${dirs.join(' ')}` }));
+
+    await this.provider.uploadFile({
+      sandboxId,
+      remotePath: this.provider.getArtifactTransferPath(sandboxId),
+      content: Buffer.from(sandboxScripts.artifactTransfer, 'utf-8'),
+    });
 
     const initSteps: string[] = [];
     if (install !== undefined) {
@@ -819,6 +1136,8 @@ export class Sandbox<TEnvironment = undefined> extends LocalToolMCP {
   // Tears down per-Sandbox Code Mode resources. Dispatcher close first (in-flight requests get
   // source: transport), then transport.stop() — always safe whether start succeeded, failed, or never ran.
   async close(): Promise<void> {
+    this.codeModeApprovalBroker?.close();
+    this.codeModeApprovalBroker = undefined;
     this.codeModeDispatcher?.close();
     this.codeModeDispatcher = undefined;
     const transport = this.codeModeTransport;

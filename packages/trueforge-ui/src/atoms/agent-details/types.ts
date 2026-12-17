@@ -18,6 +18,8 @@ export type AgentSessionsProps = {
   agentId?: string;
   startTimestamp?: string;
   endTimestamp?: string;
+  /** When true, list only sessions created by the current subject. */
+  createdByMe?: boolean;
   /** When `sessions`, selection writes `view=sessions` and pins `s_sts`/`s_ets`. */
   shareView?: 'sessions' | null;
   /** Render only the selected detail pane for a shared-session URL. */
@@ -49,6 +51,8 @@ export type AgentSessionListRowProps = {
   createdBySubject?: Subject;
   active: boolean;
   onSelect: () => void;
+  /** Session share href for right-click / open-in-new-tab. */
+  href?: string;
   /** Opens delete confirmation; does not call the API. */
   onRequestDelete?: () => void;
   /** When false, Delete is disabled via PermissionGuard. Defaults to true. */
@@ -65,6 +69,8 @@ export type AgentSessionDetailHeaderProps = {
   onClose: () => void;
   /** Session metadata key-value pairs. */
   metadata?: Record<string, string>;
+  /** `draft` for an inline agent spec; `saved` for a named registry agent. */
+  agentBinding?: 'draft' | 'saved';
   /**
    * When set with `resumeLabel`, shows Resume Chat / Resume Agent building as a
    * new-tab link (session deep link). Preferred over `onResume` when both are set.
@@ -78,6 +84,14 @@ export type AgentSessionDetailHeaderProps = {
   canResume?: boolean;
   /** Whether the current user may share this session. Defaults to true. */
   canShare?: boolean;
+  /** When true with `onOpenArtifacts`, shows the Artifacts header control. */
+  artifactsSupported?: boolean;
+  /** Opens the session artifacts drawer. */
+  onOpenArtifacts?: () => void;
+  /** Refetches the open session detail and event timeline. */
+  onReload?: () => void;
+  /** True while the session detail or events query is refetching. */
+  isReloading?: boolean;
 };
 
 export type AgentSessionTurnHeaderProps = {

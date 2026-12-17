@@ -1,6 +1,5 @@
 /**
- * DB-backed turns API (mounted at /api/v1/sessions) and internal create-turn
- * (mounted at /api/internal/sessions/{session_id}/turns).
+ * DB-backed turns API (mounted at /api/v1/sessions).
  */
 import { OpenAPIHono, type RouteHandler } from '@hono/zod-openapi';
 import type {
@@ -25,16 +24,20 @@ import {
   TurnOwnershipLostError,
   TurnResourceResolver,
   TurnUserEventSchema,
+  type CreateTurnUserMessage,
   type SessionHandle,
   type TurnHandle,
   type TurnRecordWithoutSnapshot,
   type TurnUserEvent,
-  type UserMessage,
 } from '@truefoundry/trueforge-core/agent-session';
 import type {
   AgentCapability,
+  IArtifactsProvider,
+  ILLM,
   IWebSearchProvider,
+  LLMRequestOptions,
   McpConnection,
+  ModelRouterDeps,
   ResolveHeadersResult,
 } from '@truefoundry/trueforge-core/core';
 import {
@@ -42,7 +45,6 @@ import {
   existingSandboxIdForProvider,
   extractErrorLogFields,
   getOperationMetrics,
-  isFileContentPart,
   McpConnectionError,
   newEventId,
   PromiseTimeoutError,
@@ -67,33 +69,32 @@ import { HTTPException } from 'hono/http-exception';
 import { streamSSE } from 'hono/streaming';
 import type { Logger } from 'winston';
 import { z } from 'zod';
+import { resolveAttachedArtifacts, resolveTurnArtifactsProvider } from '../artifacts/turnArtifacts';
 import { applyAssumeUserToContext, ASSUME_USER_HEADER } from '../auth/assumeUser';
 import type { Authorizer } from '../auth/authorizer';
-import {
-  requestContextFromCreatedBySubject,
-  requestContextFromWire,
-  type RequestContext,
-  type ResolveRequestContext,
-} from '../auth/identity';
-import configuration from '../config';
+import { requestContextFromWire, type RequestContext, type ResolveRequestContext } from '../auth/identity';
+import configuration, { artifactsEnabledForTenant } from '../config';
 import type { IAccessControlStore } from '../db/accessControlStore';
 import type { AgentRecord, IAgentStore } from '../db/agentStore';
-import { EmptyCapabilitiesStore, type ICapabilitiesStore } from '../db/capabilitiesStore';
+import type { IArtifactStore } from '../db/artifactStore';
+import type { ICapabilitiesStore } from '../db/capabilitiesStore';
+import { getAutoModelRoutingForTenant, type IConfigurationStore } from '../db/configurationStore';
 import type { IMcpServerWithAuthStore } from '../db/mcpServerStore';
 import type { IModelProviderStore } from '../db/modelProviderStore';
 import type { ISandboxEnvironmentStore } from '../db/sandboxEnvironmentStore';
 import type { ISandboxProviderStore } from '../db/sandboxProviderStore';
 import type { ISkillStore } from '../db/skillStore';
-import type { TurnMetadata } from '../db/turnMetadata';
+import type { ITeamStore } from '../db/teamStore';
+import { withTurnTags, type TurnMetadata } from '../db/turnMetadata';
 import type { IWebSearchProviderStore } from '../db/webSearchProviderStore';
 import { createTlsFetch, normalizeTlsUrl } from '../http/tls';
 import { currentLogContext, runWithLogContext, updateLogContext } from '../logger';
 import { TRUEFORGE_SESSION_HEADER, X_TFG_TRUEFORGE_MCP } from '../mcp/server/trueforge/headers';
 import type { TenantMemoryDeps } from '../memory/providers';
 import { resolveSessionMemory } from '../memory/sessionMemory';
+import type { ResolveObjectStore } from '../resolvers';
 import {
   createAndExecuteTurnRoute,
-  createInternalSessionTurnRoute,
   downloadSandboxFileRoute,
   getTurnRoute,
   listTurnEventsRoute,
@@ -102,6 +103,7 @@ import {
   subscribeTurnRoute,
 } from '../routes/turnRoutes';
 import type { ActiveTurnRegistry } from '../runtime/activeTurns';
+import { listAutoCandidateModels } from '../runtime/autoModelRouting';
 import {
   eventIdTimestampMs,
   isLegacySequenceEntryId,
@@ -111,6 +113,8 @@ import {
   type EventSubscriptionPollOptions,
   type EventSubscriptionRegistry,
 } from '../runtime/event-subscription';
+import type { ResolveModelRouting } from '../runtime/modelRouting';
+import { X_TFG_MCP_HEADERS } from '../runtime/perServerMcpHeaders';
 import { validateSandboxFilePath } from '../runtime/sandboxFilePath';
 import {
   buildTurnSandbox,
@@ -120,10 +124,10 @@ import {
   resolveSandboxProvider,
 } from '../runtime/sessionResources';
 import { restoreTurnEventLog } from '../runtime/turnEventLogRestore';
-import { MAX_SESSION_TITLE_LENGTH } from '../schemas/session';
+import { MAX_TITLE_LENGTH } from '../schemas/common';
+import type { AutoModelRoutingConfiguration } from '../schemas/configuration';
 import { assertGatewayMetadataRequestHeaders, X_TFY_METADATA } from '../truefoundry/gatewayMetadata';
 import { X_TFG_MCP, X_TFG_MODELS, X_TFG_SKILLS, X_TFG_TOOLS } from '../truefoundry/inlineResources';
-import { X_TFG_MCP_HEADERS } from '../truefoundry/perServerMcpHeaders';
 import { newId } from '../utils/id';
 import { resolveWebSearchProvider } from '../websearch/providers';
 import { canReadAgentBoundResource, canReadSession } from './agentAccess';
@@ -195,6 +199,7 @@ export interface TurnExecutionStores<TTransaction = never> {
   skillStore: Pick<ISkillStore<TTransaction>, 'resolveTurnSkills'>;
   sandboxProviderStore: ISandboxProviderStore<TTransaction>;
   webSearchProviderStore: IWebSearchProviderStore<TTransaction>;
+  configurationStore: IConfigurationStore;
   /** Undefined for sessions that never use memory (scheduled runs). */
   memory: TenantMemoryDeps | undefined;
 }
@@ -203,6 +208,7 @@ export interface TurnsRouterDeps<TTransaction = never> {
   accessControlStore: IAccessControlStore<TTransaction>;
   activeTurns: ActiveTurnRegistry<TTransaction>;
   authorizer: Authorizer;
+  resolveModelRouting: ResolveModelRouting;
   /** Resumable live turn-event transport: create-turn writes, subscribe polls. */
   eventSubscriptions: EventSubscriptionRegistry<TurnStreamingEvent>;
   logger: Logger;
@@ -236,6 +242,14 @@ export interface TurnsRouterDeps<TTransaction = never> {
   sandboxProviderStore: ISandboxProviderStore;
   sessions: Sessions<TTransaction>;
   sessionStore: ISessionStore<TTransaction>;
+  /** `push_artifact` records; omitted where turns never push artifacts. */
+  artifactStore?:
+    | Pick<IArtifactStore, 'getArtifact' | 'listArtifacts' | 'createVersion' | 'updateArtifact' | 'getOwnedIds'>
+    | undefined;
+  /** Object store for a tenant's artifacts; omitted where turns never push artifacts. */
+  resolveObjectStore?: ResolveObjectStore | undefined;
+  /** Caller teams for artifact grants; omitted where turns never push artifacts. */
+  teamStore?: ITeamStore | undefined;
 }
 
 /**
@@ -245,22 +259,31 @@ export interface TurnsRouterDeps<TTransaction = never> {
  */
 export type BeginTurnExecutionDeps<TTransaction> = Pick<
   TurnsRouterDeps<TTransaction>,
-  'activeTurns' | 'eventSubscriptions' | 'logger' | 'sandboxEnvironmentStore'
-> & {
-  agentStore: IAgentStore;
-  capabilitiesStore: ICapabilitiesStore;
-  modelProviderStore: IModelProviderStore;
-  mcpServerStore: IMcpServerWithAuthStore;
-  requestContext?: RequestContext | undefined;
-  sandboxProviderStore: ISandboxProviderStore;
-  webSearchProviderStore: IWebSearchProviderStore;
-  skillStore: Pick<ISkillStore, 'resolveTurnSkills'>;
-  /** Undefined for sessions that never use memory (scheduled runs). */
-  memory: TenantMemoryDeps | undefined;
-  /** Previous-turn cancel, and rebuilding a missing event stream. */
-  sessionStore: Pick<ISessionStore, 'getTurn' | 'listTurnEvents'>;
-  redis?: RedisClient | undefined;
-};
+  | 'activeTurns'
+  | 'artifactStore'
+  | 'resolveModelRouting'
+  | 'eventSubscriptions'
+  | 'logger'
+  | 'resolveObjectStore'
+  | 'sandboxEnvironmentStore'
+  | 'teamStore'
+> &
+  Partial<Pick<TurnsRouterDeps<TTransaction>, 'accessControlStore' | 'authorizer'>> & {
+    agentStore: IAgentStore;
+    capabilitiesStore: ICapabilitiesStore;
+    modelProviderStore: IModelProviderStore;
+    mcpServerStore: IMcpServerWithAuthStore;
+    requestContext?: RequestContext | undefined;
+    sandboxProviderStore: ISandboxProviderStore;
+    webSearchProviderStore: IWebSearchProviderStore;
+    skillStore: Pick<ISkillStore, 'resolveTurnSkills'>;
+    configurationStore: IConfigurationStore;
+    /** Undefined for sessions that never use memory (scheduled runs). */
+    memory: TenantMemoryDeps | undefined;
+    /** Previous-turn cancel, and rebuilding a missing event stream. */
+    sessionStore: Pick<ISessionStore, 'getTurn' | 'listTurnEvents'>;
+    redis?: RedisClient | undefined;
+  };
 
 async function referencedRunAsAgent<TTransaction>(input: {
   session: SessionHandle<TTransaction>;
@@ -341,11 +364,17 @@ async function executionDepsForCaller<TTransaction>(input: {
 }): Promise<BeginTurnExecutionDeps<TTransaction>> {
   const stores = await input.deps.resolveTurnExecutionStores(input);
   return {
+    accessControlStore: input.deps.accessControlStore,
     activeTurns: input.deps.activeTurns,
+    artifactStore: input.deps.artifactStore,
+    authorizer: input.deps.authorizer,
+    resolveModelRouting: input.deps.resolveModelRouting,
     eventSubscriptions: input.deps.eventSubscriptions,
     logger: input.deps.logger,
+    resolveObjectStore: input.deps.resolveObjectStore,
     sandboxEnvironmentStore: input.deps.sandboxEnvironmentStore,
     sessionStore: input.deps.sessionStore,
+    teamStore: input.deps.teamStore,
     redis: input.deps.redis,
     // Carried so the per-turn resolver can mint the built-in TrueForge MCP headers.
     requestContext: input.requestContext,
@@ -355,12 +384,40 @@ async function executionDepsForCaller<TTransaction>(input: {
 
 interface BeginTurnExecutionParams<TTransaction> {
   session: SessionHandle<TTransaction>;
-  input: UserMessage[] | undefined;
+  input: CreateTurnUserMessage[] | undefined;
   previous_turn_id: string | undefined;
   userRef: string;
   /** Raw inbound request headers. Absent for a schedule run. */
   requestHeaders?: Record<string, string>;
   deps: BeginTurnExecutionDeps<TTransaction>;
+}
+
+/** This turn's model routing inputs, or undefined when routing is unavailable for the tenant or its Auto mode switch is off. */
+async function turnModelRouting(input: {
+  resolveModelRouting: ResolveModelRouting;
+  autoModelRouting: AutoModelRoutingConfiguration;
+  tenant_id: string;
+  modelProviderStore: IModelProviderStore;
+  turnMetadata: TurnMetadata;
+}): Promise<ModelRouterDeps | undefined> {
+  const { tenant_id, modelProviderStore, turnMetadata } = input;
+  const { enabled, candidate_models } = input.autoModelRouting;
+  if (!enabled || candidate_models.length === 0) {
+    return undefined;
+  }
+  const resolution = await input.resolveModelRouting(tenant_id);
+  if (resolution.status === 'unavailable') {
+    return undefined;
+  }
+  const { routing } = resolution;
+  return {
+    classifier: () => Promise.resolve(routing.decisionModelForTurn(turnMetadata)),
+    question: routing.question,
+    moveDownConfidence: routing.moveDownConfidence,
+    listModels: () =>
+      listAutoCandidateModels({ tenant_id, modelProviderStore, autoModelRouting: input.autoModelRouting }),
+    candidateModels: candidate_models,
+  };
 }
 
 /**
@@ -374,6 +431,7 @@ function createTurnResolver(deps: {
   sandboxEnvironmentStore: ISandboxEnvironmentStore;
   agentStore: IAgentStore;
   modelProviderStore: IModelProviderStore;
+  modelRouting: ModelRouterDeps | undefined;
   webSearchProvider: IWebSearchProvider | undefined;
   /** Root-thread memory for this turn; undefined when memory doesn't apply to the session. */
   memoryCapability: AgentCapability | undefined;
@@ -384,6 +442,8 @@ function createTurnResolver(deps: {
   turnMetadata: TurnMetadata;
   capabilitiesStore: ICapabilitiesStore;
   trueforgeMcp: McpConnection | undefined;
+  /** `push_artifact` provider; undefined when artifacts are off for the tenant. */
+  artifactsProvider: IArtifactsProvider | undefined;
 }): TurnResourceResolver {
   const {
     mcpServerStore,
@@ -392,6 +452,7 @@ function createTurnResolver(deps: {
     sandboxEnvironmentStore,
     agentStore,
     modelProviderStore,
+    modelRouting,
     webSearchProvider,
     memoryCapability,
     logger,
@@ -401,11 +462,13 @@ function createTurnResolver(deps: {
     turnMetadata,
     capabilitiesStore,
     trueforgeMcp,
+    artifactsProvider,
   } = deps;
   const tenant_id = session.tenant_id;
   const sessionId = session.session_id;
 
   return new TurnResourceResolver({
+    modelRouting,
     llm: async name => {
       const resolved = await getModelDetails({
         tenant_id,
@@ -414,11 +477,14 @@ function createTurnResolver(deps: {
         turnMetadata,
       });
       return {
-        modelClient: new VercelAILLM({
-          providerConfig: resolved.providerConfig,
-          logger,
-          signal,
-        }),
+        modelClient: withTurnCallTags(
+          new VercelAILLM({
+            providerConfig: resolved.providerConfig,
+            logger,
+            signal,
+          }),
+          turnMetadata,
+        ),
         defaultModelParams: resolved.defaultModelParams,
         modelProperties: resolved.modelProperties,
         providerType: resolved.providerConfig.provider.type,
@@ -465,6 +531,7 @@ function createTurnResolver(deps: {
           : await skillStore.resolveTurnSkills({
               tenant_id,
               skills,
+              agent_id: undefined,
             });
       const carriedSandboxId = existingSandboxIdForProvider({
         existingSandboxId,
@@ -503,6 +570,7 @@ function createTurnResolver(deps: {
       return record.manifest;
     },
     webSearchProvider,
+    artifactsProvider,
     logger,
     // Client-side tools and memory belong only to the root thread.
     rootCapabilities: () => [
@@ -516,7 +584,7 @@ function createTurnResolver(deps: {
 const titleSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 /**
- * Caps a title at {@link MAX_SESSION_TITLE_LENGTH} UTF-16 units without splitting a
+ * Caps a title at {@link MAX_TITLE_LENGTH} UTF-16 units without splitting a
  * grapheme cluster: clusters that would cross the cap (emoji with skin tones or
  * ZWJ sequences, which read as one unit but span several) are dropped whole.
  */
@@ -524,7 +592,7 @@ function truncateSessionTitle(title: string): string {
   let truncated = '';
   let length = 0;
   for (const { segment } of titleSegmenter.segment(title)) {
-    if (length + segment.length > MAX_SESSION_TITLE_LENGTH) {
+    if (length + segment.length > MAX_TITLE_LENGTH) {
       break;
     }
     truncated += segment;
@@ -535,10 +603,10 @@ function truncateSessionTitle(title: string): string {
 
 /**
  * Derives a session title from the first user message of the first turn. Returns the
- * trimmed text (capped at {@link MAX_SESSION_TITLE_LENGTH}) or `undefined` when no usable
+ * trimmed text (capped at {@link MAX_TITLE_LENGTH}) or `undefined` when no usable
  * text is present (for example, a file-only message).
  */
-export function deriveSessionTitle(input: UserMessage[] | undefined): string | undefined {
+export function deriveSessionTitle(input: CreateTurnUserMessage[] | undefined): string | undefined {
   const firstUserMessage = input?.[0];
   if (!firstUserMessage) {
     return undefined;
@@ -548,7 +616,7 @@ export function deriveSessionTitle(input: UserMessage[] | undefined): string | u
     typeof firstUserMessage.content === 'string'
       ? firstUserMessage.content
       : firstUserMessage.content
-          .filter(part => !isFileContentPart(part))
+          .filter(part => part.type === 'text')
           .map(part => part.text)
           .join(' ');
 
@@ -706,8 +774,8 @@ function buildTrueForgeMcpConnection(input: {
   return {
     name: TRUEFORGE_MCP_ID,
     description:
-      "Create, update, and read agents, schedules, and sandbox environments in this deployment. Read this chat's " +
-      'configuration and the configured models, MCP servers, and skills. Does not run agents or turns.',
+      'Manage agents, schedules, and sandbox environments in this deployment. Read and update own chat, ' +
+      'including attaching or removing configured MCP servers and skills to it.',
     url: new URL('/mcp', normalizeTlsUrl({ url: configuration.SERVER_URL, enabled: configuration.MTLS_ENABLED })).href,
     headers:
       requestContext.user_credential === null ? {} : { Authorization: `Bearer ${requestContext.user_credential}` },
@@ -731,10 +799,11 @@ async function prepareTurnExecution<TTransaction>(input: {
   abortController: AbortController;
   resolver: TurnResourceResolver;
   executionTimeout: TurnExecutionTimeout;
+  artifactsProvider: IArtifactsProvider | undefined;
 }> {
   assertGatewayMetadataRequestHeaders(input.requestHeaders);
   const abortController = new AbortController();
-  const [webSearchProvider, memoryCapability] = await Promise.all([
+  const [webSearchProvider, memoryCapability, autoModelRouting] = await Promise.all([
     resolveWebSearchProvider({
       tenant_id: input.session.tenant_id,
       store: input.deps.webSearchProviderStore,
@@ -748,6 +817,7 @@ async function prepareTurnExecution<TTransaction>(input: {
       agentStore: input.deps.agentStore,
       logger: input.deps.logger,
     }),
+    getAutoModelRoutingForTenant({ tenant_id: input.session.tenant_id, store: input.deps.configurationStore }),
   ]);
   const sessionAgent = input.session.record.agent;
 
@@ -757,6 +827,27 @@ async function prepareTurnExecution<TTransaction>(input: {
     requestContext: input.deps.requestContext,
     requestHeaders: input.requestHeaders,
   });
+  const turnMetadata: TurnMetadata = {
+    sessionId: input.session.session_id,
+    turnId: input.turnId,
+    ...(sessionAgent.type === 'reference' ? { agent: { id: sessionAgent.id, name: sessionAgent.name } } : {}),
+    ...(input.requestHeaders === undefined ? {} : { requestHeaders: input.requestHeaders }),
+  };
+  const artifactsProvider =
+    input.deps.requestContext === undefined
+      ? undefined
+      : resolveTurnArtifactsProvider({
+          tenant_id: input.session.tenant_id,
+          session_id: input.session.session_id,
+          agent_id: sessionAgent.type === 'reference' ? sessionAgent.id : null,
+          requestContext: input.deps.requestContext,
+          authorizer: input.deps.authorizer,
+          accessControlStore: input.deps.accessControlStore,
+          teamStore: input.deps.teamStore,
+          artifactStore: input.deps.artifactStore,
+          resolveObjectStore: input.deps.resolveObjectStore,
+          artifactsEnabled: artifactsEnabledForTenant(input.session.tenant_id),
+        });
   const resolver = createTurnResolver({
     mcpServerStore: input.deps.mcpServerStore,
     skillStore: input.deps.skillStore,
@@ -764,20 +855,23 @@ async function prepareTurnExecution<TTransaction>(input: {
     sandboxEnvironmentStore: input.deps.sandboxEnvironmentStore,
     agentStore: input.deps.agentStore,
     modelProviderStore: input.deps.modelProviderStore,
+    modelRouting: await turnModelRouting({
+      resolveModelRouting: input.deps.resolveModelRouting,
+      autoModelRouting,
+      tenant_id: input.session.tenant_id,
+      modelProviderStore: input.deps.modelProviderStore,
+      turnMetadata,
+    }),
     webSearchProvider,
     memoryCapability,
     logger: input.deps.logger,
     signal: abortController.signal,
     userRef: input.userRef,
     session: input.session,
-    turnMetadata: {
-      sessionId: input.session.session_id,
-      turnId: input.turnId,
-      ...(sessionAgent.type === 'reference' ? { agent: { id: sessionAgent.id, name: sessionAgent.name } } : {}),
-      ...(input.requestHeaders === undefined ? {} : { requestHeaders: input.requestHeaders }),
-    },
+    turnMetadata,
     capabilitiesStore: input.deps.capabilitiesStore,
     trueforgeMcp,
+    artifactsProvider,
   });
   let executionTimer: NodeJS.Timeout | undefined;
   const executionTimeout: TurnExecutionTimeout = {
@@ -806,6 +900,7 @@ async function prepareTurnExecution<TTransaction>(input: {
     abortController,
     resolver,
     executionTimeout,
+    artifactsProvider,
   };
 }
 
@@ -818,6 +913,16 @@ const trueforgeMcpFetch = createTlsFetch({
   enabled: configuration.MTLS_ENABLED,
   dir: configuration.MTLS_CERTS_DIR,
 });
+
+/** Applies `withTurnTags` to every call the model client makes. */
+function withTurnCallTags(client: ILLM, turnMetadata: TurnMetadata): ILLM {
+  const withTags = (options: LLMRequestOptions | undefined): LLMRequestOptions | undefined =>
+    options?.metadata === undefined ? options : { ...options, metadata: withTurnTags(options.metadata, turnMetadata) };
+  return {
+    create: (body, options) => client.create(body, withTags(options)),
+    createNonStream: (body, options) => client.createNonStream(body, withTags(options)),
+  };
+}
 
 /**
  * Stamps the chat session id onto an MCP connection so every server (built-in and user-configured)
@@ -832,7 +937,9 @@ function withTurnSessionHeader(connection: McpConnection, sessionId: string): Mc
       ...connection,
       headers: async (): Promise<ResolveHeadersResult> => {
         const resolved = await headers();
-        return 'authRequired' in resolved ? resolved : { headers: { ...resolved.headers, ...sessionHeader } };
+        return 'authRequired' in resolved
+          ? resolved
+          : { ...resolved, headers: { ...resolved.headers, ...sessionHeader } };
       },
     };
   }
@@ -856,7 +963,7 @@ export async function beginTurnExecution<TTransaction>(
     session_id: sessionId,
     turn_id: turnId,
   });
-  const { abortController, resolver, executionTimeout } = await prepareTurnExecution({
+  const { abortController, resolver, executionTimeout, artifactsProvider } = await prepareTurnExecution({
     session,
     turnId,
     userRef,
@@ -864,10 +971,10 @@ export async function beginTurnExecution<TTransaction>(
     isSessionStart: resolvePreviousTurnId(previousTurnId, session.record.last_turn_details?.id) === null,
     deps,
   });
-
   // First turn only: derive the title from the first user message. The store
   // never overwrites an existing title.
   const title = session.record.last_turn_details ? undefined : deriveSessionTitle(input);
+  const resolvedInput = await resolveAttachedArtifacts({ messages: input, artifactsProvider });
 
   // Freeze the predecessor in the store and leave its generator parked. A paused previous
   // turn stays in memory until the keepalive timer offloads it. That is deliberate.
@@ -877,7 +984,7 @@ export async function beginTurnExecution<TTransaction>(
     resolver,
     abortController,
     previous_turn_id: previousTurnId,
-    input,
+    input: resolvedInput,
     update_session_title_if_not_exist: title,
   });
 
@@ -1109,6 +1216,7 @@ export function getTurnExecutionError(error: unknown): TurnExecutionError | unde
       case 'invalid_send_input':
       case 'agent_sandbox_required':
       case 'tool_name_collision':
+      case 'auto_model_unavailable':
         return { status: 422, message: error.message };
       case 'capability_state_error':
       case 'mcp_connection_failed':
@@ -1930,6 +2038,21 @@ export function createTurnsRouter<TTransaction>(deps: TurnsRouterDeps<TTransacti
         return c.json({ error: { message: FORBIDDEN_SESSION_ACCESS } }, 403);
       }
 
+      // Enforced here, not only through model instructions. A missing referenced agent fails closed.
+      let downloadsAllowed: boolean;
+      if (session.record.agent.type === 'inline') {
+        downloadsAllowed = session.record.agent.spec.config.sandbox.file_downloads;
+      } else {
+        const agent = await deps.resolveAgentStore(requestContext).getAgent({
+          tenant_id: requestContext.tenant_id,
+          id: session.record.agent.id,
+        });
+        downloadsAllowed = agent?.manifest.config.sandbox.file_downloads === true;
+      }
+      if (!downloadsAllowed) {
+        return c.json({ error: { message: 'Sandbox file downloads are disabled' } }, 403);
+      }
+
       // Loading the turn through the session is also a session-binding check: a turn id from another
       // session cannot be used to reach this session's sandbox.
       const turn = await session.getTurn(turnId);
@@ -2382,113 +2505,4 @@ export function createTurnsRouter<TTransaction>(deps: TurnsRouterDeps<TTransacti
   router.openapi(subscribeTurnRoute, subscribeTurnHandler);
   deps.requestReplyRouter.registerRoute(TURNS_SEND_EVENTS_PATH, handlePeerTurnEvents(deps));
   return router;
-}
-
-/** Runtime + Context store resolvers for service-key create-turn (same shape as schedules). */
-export interface InternalSessionTurnsDeps<TTransaction = never> {
-  activeTurns: ActiveTurnRegistry<TTransaction>;
-  agentStore: IAgentStore<TTransaction>;
-  eventSubscriptions: EventSubscriptionRegistry<TurnStreamingEvent>;
-  logger: Logger;
-  resolveMcpServerStore: (input: { c: Context; runAsAgent?: AgentRecord }) => IMcpServerWithAuthStore<TTransaction>;
-  resolveModelProviderStore: (input: { c: Context; runAsAgent?: AgentRecord }) => IModelProviderStore<TTransaction>;
-  resolveTurnSkillsStore: (input: {
-    c?: Context;
-    allowInlineResources?: boolean;
-  }) => Pick<ISkillStore, 'resolveTurnSkills'>;
-  sandboxEnvironmentStore: ISandboxEnvironmentStore<TTransaction>;
-  sandboxProviderStore: ISandboxProviderStore<TTransaction>;
-  sessions: Sessions<TTransaction>;
-  sessionStore: Pick<ISessionStore<TTransaction>, 'getTurn' | 'listTurnEvents'>;
-  webSearchProviderStore: IWebSearchProviderStore<TTransaction>;
-}
-
-/** Register internal create-turn on a shared `/api/internal/sessions` router. */
-export function registerInternalSessionTurnRoutes<TTransaction>(
-  router: OpenAPIHono,
-  deps: InternalSessionTurnsDeps<TTransaction>,
-): void {
-  const handler: RouteHandler<typeof createInternalSessionTurnRoute> = async c => {
-    const { session_id: sessionId } = c.req.valid('param');
-    const body = c.req.valid('json');
-
-    // Same as schedule getRunById: session_id is the only trusted input.
-    const session = await deps.sessions.getById({ session_id: sessionId });
-    if (session === undefined) {
-      return c.json({ error: { message: `Session not found: ${sessionId}` } }, 404);
-    }
-
-    // external_id + non-null source: service sessions already excluded from memory ingest.
-    if (session.record.external_id === null || session.record.source === null) {
-      return c.json({ error: { message: `Session is not eligible for internal turn create: ${sessionId}` } }, 403);
-    }
-
-    const tenantId = session.record.tenant_id;
-
-    // Saved-agent token exchange needs a named agent; inline sessions have no agent id to vend.
-    if (session.record.agent.type !== 'reference') {
-      return c.json(
-        {
-          error: {
-            message: 'Internal create-turn requires a session bound to a named agent (not an inline agent spec)',
-          },
-        },
-        422,
-      );
-    }
-
-    const agent = await deps.agentStore.getAgent({
-      tenant_id: tenantId,
-      id: session.record.agent.id,
-    });
-    if (agent === undefined) {
-      return c.json({ error: { message: `Agent not found: ${session.record.agent.id}` } }, 422);
-    }
-
-    c.set(
-      'request_context',
-      requestContextFromCreatedBySubject({
-        tenant_id: tenantId,
-        created_by_subject: session.record.created_by_subject,
-        user_credential: null,
-      }),
-    );
-    updateLogContext({ tenant_id: tenantId, session_id: sessionId });
-
-    try {
-      const turn = await startTurnInProcess({
-        session,
-        input: body.input,
-        previous_turn_id: body.previous_turn_id,
-        userRef: session.record.created_by_subject.subject_id,
-        deps: {
-          activeTurns: deps.activeTurns,
-          eventSubscriptions: deps.eventSubscriptions,
-          agentStore: deps.agentStore,
-          modelProviderStore: deps.resolveModelProviderStore({ c, runAsAgent: agent }),
-          mcpServerStore: deps.resolveMcpServerStore({ c, runAsAgent: agent }),
-          sandboxProviderStore: deps.sandboxProviderStore,
-          sandboxEnvironmentStore: deps.sandboxEnvironmentStore,
-          webSearchProviderStore: deps.webSearchProviderStore,
-          // Registry resolve uses the service API key (same as schedules); omit `c`.
-          skillStore: deps.resolveTurnSkillsStore({}),
-          // Internal create-turn has no caller `x-tfg-tools`.
-          capabilitiesStore: new EmptyCapabilitiesStore(),
-          // Internal service turns never read or write memory (same as schedules).
-          memory: undefined,
-          logger: deps.logger,
-          sessionStore: deps.sessionStore,
-        },
-      });
-      return c.json({ data: toWireTurn(turn.record) }, 200);
-    } catch (error) {
-      const mapped = getTurnExecutionError(error);
-      if (mapped !== undefined) {
-        return c.json({ error: { message: mapped.message } }, mapped.status);
-      }
-      throw error;
-    }
-  };
-
-  router.openapi(createInternalSessionTurnRoute, handler);
 }

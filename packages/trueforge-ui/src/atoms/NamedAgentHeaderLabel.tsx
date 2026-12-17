@@ -8,8 +8,6 @@ import { Icon } from '../icons/Icon.js';
 import { useOptionalShellMode } from '../server/ShellModeContext.js';
 import { auiButtonClass } from './lib/buttonClasses.js';
 import { cn } from './lib/cn.js';
-import { pageHeaderTitleClassName } from './PageHeader.js';
-import { Tooltip } from './primitives/Tooltip.js';
 
 /** Dynamic chat title for named agents and New Chat / New Agent drafts. */
 export function NamedAgentHeaderLabel({ className }: { className?: string }) {
@@ -22,9 +20,13 @@ export function NamedAgentHeaderLabel({ className }: { className?: string }) {
   const syncedTitle = threadTitle?.trim() ?? '';
   const displayName = state.allowThreadTitle && syncedTitle.length > 0 ? syncedTitle : state.name;
   const showBackToAgents = shell?.isLibraryEnabled === true && shell.historyAgentFilter?.intent === 'try-agent';
+  // Try Agent (and Edit) carry a bound agent identity — show the design’s agent file icon before the name.
+  const showAgentIcon =
+    shell?.mode.status === 'active' &&
+    (shell.mode.isMutable === false || (shell.mode.isMutable && shell.mode.agentId != null));
 
   return (
-    <h1 className={cn('flex min-w-0 items-center gap-1.5', pageHeaderTitleClassName, className)}>
+    <h1 className={cn('flex min-w-0 w-full items-center gap-1.5 text-md font-semibold text-text-primary', className)}>
       {showBackToAgents ? (
         <button
           type="button"
@@ -39,17 +41,10 @@ export function NamedAgentHeaderLabel({ className }: { className?: string }) {
           <Icon name="arrow-left" />
         </button>
       ) : null}
-      <span className="truncate" title={displayName}>
+      {showAgentIcon ? <Icon name="agent-2" className="text-text-secondary size-4 shrink-0" aria-hidden /> : null}
+      <span className="min-w-0 flex-1 truncate" title={displayName}>
         {displayName}
       </span>
-      {state.isEditing ? (
-        <Tooltip content="Try changes here, then choose Update agent to save." side="bottom">
-          <span className="border-warning-bg/40 bg-warning-bg/10 text-warning-bg inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium">
-            <Icon name="pencil" className="size-3" />
-            Editing
-          </span>
-        </Tooltip>
-      ) : null}
     </h1>
   );
 }

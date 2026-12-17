@@ -6,8 +6,17 @@ import { Icon } from '../icons/Icon.js';
 import { useOptionalSandboxEnvironmentServer, useServerCapabilities } from '../server/ServerContext.js';
 import { useOptionalShellMode } from '../server/ShellModeContext.js';
 import { isEnvironmentsChromeEnabled } from '../server/serverChrome.js';
-import { auiButtonClass, sidebarButtonRadiusClassName, sidebarRailButtonClassName } from './lib/buttonClasses.js';
+import {
+  auiButtonClass,
+  shellHoverClassName,
+  shellNavSelectedClassName,
+  shellRailSelectedClassName,
+  sidebarButtonRadiusClassName,
+  sidebarRailButtonClassName,
+} from './lib/buttonClasses.js';
 import { cn } from './lib/cn.js';
+import { ShellLink } from './primitives/ShellLink.js';
+import { RailTooltip } from './primitives/Tooltip.js';
 
 export type EnvironmentsButtonProps = {
   className?: string;
@@ -24,40 +33,40 @@ export function EnvironmentsButton({ className, compact = false }: EnvironmentsB
     isEnvironmentsChromeEnabled({ sandboxEnvironments: sandboxEnvironmentServer, capabilities }) && shell != null;
   const open = shell?.environmentsOpen === true;
 
-  if (!enabled) return null;
+  if (!enabled || shell == null) return null;
+
+  const control = (
+    <ShellLink
+      place={{ type: 'environments' }}
+      aria-label={compact ? 'Environments' : undefined}
+      aria-current={open ? 'page' : undefined}
+      className={auiButtonClass({
+        variant: 'ghost',
+        className: cn(
+          'font-normal shadow-none',
+          compact
+            ? cn(sidebarRailButtonClassName, 'text-inherit')
+            : cn(
+                sidebarButtonRadiusClassName,
+                'h-8 w-full !justify-start px-2.5 text-sm text-sidebar-text',
+                shellHoverClassName,
+              ),
+          open && (compact ? shellRailSelectedClassName : shellNavSelectedClassName),
+        ),
+      })}
+      onNavigate={() => {
+        if (!open) track(AnalyticsEvents.Environment.PAGE_OPENED);
+        shell.setEnvironmentsOpen(!open);
+      }}
+    >
+      <Icon name="monitor" size={compact ? 16 : undefined} />
+      {compact ? null : <span className="truncate">Environments</span>}
+    </ShellLink>
+  );
 
   return (
     <div className={cn('relative min-w-0', compact ? 'flex justify-center' : 'w-full', className)}>
-      <button
-        type="button"
-        aria-label={compact ? 'Environments' : undefined}
-        title={compact ? 'Environments' : undefined}
-        aria-current={open ? 'page' : undefined}
-        className={auiButtonClass({
-          variant: 'ghost',
-          className: cn(
-            sidebarButtonRadiusClassName,
-            'font-normal text-sidebar-text shadow-none hover:bg-secondary-button-hover hover:text-ghost-button-text',
-            compact ? sidebarRailButtonClassName : 'h-8 w-full !justify-start px-2.5 text-sm',
-            open &&
-              'bg-primary-button-bg font-medium text-primary-button-text hover:bg-primary-button-hover hover:text-primary-button-text',
-          ),
-        })}
-        onClick={() => {
-          if (!open) track(AnalyticsEvents.Environment.PAGE_OPENED);
-          shell.setEnvironmentsOpen(!open);
-        }}
-      >
-        <Icon name="monitor" size={compact ? 14 : undefined} />
-        {compact ? (
-          <span className="text-center">Environments</span>
-        ) : (
-          <>
-            <span className="truncate">Environments</span>
-            <Icon name="chevron-right" className="ml-auto size-3.5 shrink-0 opacity-60" />
-          </>
-        )}
-      </button>
+      {compact ? <RailTooltip content="Environments">{control}</RailTooltip> : control}
     </div>
   );
 }

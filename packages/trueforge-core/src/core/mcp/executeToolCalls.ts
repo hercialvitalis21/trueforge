@@ -1,6 +1,11 @@
 import type { RegisteredPassthroughEvent } from '../events/PassthroughEvents';
 import type { ApprovalDecision, MCPServerInitInfo } from '../events/schema';
-import type { InternalEnrichedAssistantMessage, InternalEnrichedToolCall, LLMToolMessage } from '../llm/LLMTypes';
+import type {
+  InternalEnrichedAssistantMessage,
+  InternalEnrichedToolCall,
+  InternalToolCallInfo,
+  LLMToolMessage,
+} from '../llm/LLMTypes';
 import type { CallToolResponse, MCPAuthRequired } from '../mcp/IMCPServer';
 import {
   elapsedSeconds,
@@ -88,6 +93,15 @@ function toolCallOutcome(response: CallToolResponse): ToolCallOutcome {
   return 'success';
 }
 
+/** MCP identity recorded with a tool call; a changed catalog can route the same name to another server. */
+function isSameToolDestination(saved: InternalToolCallInfo, fresh: InternalToolCallInfo): boolean {
+  return (
+    saved.mcp_server_id === fresh.mcp_server_id &&
+    saved.mcp_server_name === fresh.mcp_server_name &&
+    saved.original_tool_name === fresh.original_tool_name
+  );
+}
+
 export async function executeToolCalls({
   assistantMessage,
   toolMapping,
@@ -163,12 +177,32 @@ export async function executeToolCalls({
     }
 
     try {
+      // A saved call (possibly approved earlier) runs only on the destination it was recorded for.
+      const destination = await toolInfo.toolSet.toolCallInfo(
+        { name: toolInfo.originalToolName, arguments: parsedArgs.args },
+        true,
+      );
+      if (!isSameToolDestination(toolCall.tool_info, destination)) {
+        record('tool_error', serverClass);
+        return {
+          toolCall,
+          toolInfo,
+          response: toolResultResponse({
+            text: JSON.stringify({
+              error: 'MCP tool destination changed since the call was requested; request the tool again',
+            }),
+            isError: true,
+          }),
+          failure: true,
+          completedAt: new Date().toISOString(),
+        };
+      }
       const response = await toolInfo.toolSet.callTool(
         {
           name: toolInfo.originalToolName,
           arguments: parsedArgs.args,
         },
-        approvalDecisions.get(toolCall.id),
+        { approvalDecision: approvalDecisions.get(toolCall.id), toolCallId: toolCall.id, threadId },
       );
       record(toolCallOutcome(response), serverClass);
       return { toolCall, toolInfo, response, failure: false, completedAt: new Date().toISOString() };
@@ -227,7 +261,7 @@ export async function executeToolCalls({
       continue;
     }
 
-    const { result, wasInitialized } = response;
+    const { result, newConnectionInfo } = response;
 
     let content: string;
     let isStructuredContent = false;
@@ -253,8 +287,8 @@ export async function executeToolCalls({
       isStructuredContent,
       completedAt,
     });
-    if (wasInitialized) {
-      initializationInfo.push(wasInitialized);
+    if (newConnectionInfo) {
+      initializationInfo.push(newConnectionInfo);
     }
     if (response.sandboxCreated && response.sandboxInfo) {
       sandboxCreated = response.sandboxInfo;

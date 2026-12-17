@@ -1,4 +1,7 @@
 import { readDraftTrueforgeEnabled } from '@truefoundry/trueforge-assistant-ui-runtime/server';
+
+import { AUTO_MODEL_PATCH } from '../atoms/draft/autoModel.js';
+import { CONTROLLED_PARAM_KEYS } from '../atoms/draft/reasoningEffort.js';
 import type { AgentRuntimeConfig, AgentSpec } from './types.js';
 
 /** @deprecated Migrated into chat/agent keys on first read. */
@@ -11,6 +14,8 @@ export type DraftPreferenceKind = 'chat' | 'agent';
 type StoredDraftSpecPreferences = {
   version: 1;
   spec: AgentSpec;
+  /** Set once New Chat has been switched to Auto when the capability first became enabled. */
+  autoModelDefaulted?: true;
 };
 
 function isObject(value: unknown): value is object {
@@ -21,13 +26,22 @@ function isMountList(value: unknown): boolean {
   return Array.isArray(value) && value.every(isObject);
 }
 
+/** Specs stored before models had a `type` fail this check and are dropped. */
+function isModel(model: unknown): boolean {
+  if (!isObject(model)) return false;
+  const type = Reflect.get(model, 'type');
+  if (type === 'auto') {
+    const candidateModels = Reflect.get(model, 'candidateModels');
+    return Array.isArray(candidateModels) && candidateModels.every(name => typeof name === 'string');
+  }
+  if (type !== 'fixed' || typeof Reflect.get(model, 'name') !== 'string') return false;
+  const params = Reflect.get(model, 'params');
+  return params === undefined || isObject(params);
+}
+
 function isAgentSpec(value: unknown): value is AgentSpec {
   if (!isObject(value)) return false;
-  const model = Reflect.get(value, 'model');
-  if (!isObject(model) || typeof Reflect.get(model, 'name') !== 'string') return false;
-
-  const params = Reflect.get(model, 'params');
-  if (params !== undefined && !isObject(params)) return false;
+  if (!isModel(Reflect.get(value, 'model'))) return false;
 
   const skills = Reflect.get(value, 'skills');
   if (skills !== undefined && !isMountList(skills)) return false;
@@ -112,16 +126,23 @@ function readWebSearchEnabled(spec: AgentSpec): boolean | undefined {
   return typeof enabled === 'boolean' ? enabled : undefined;
 }
 
+function readArtifactsEnabled(spec: AgentSpec): boolean | undefined {
+  const enabled = spec.config?.artifacts?.enabled;
+  return typeof enabled === 'boolean' ? enabled : undefined;
+}
+
 /**
- * New Chat: model (+ reasoning params), skills, MCP, and the web-search / TrueForge toggles.
+ * New Chat: model (+ reasoning params), skills, MCP, and the web-search / TrueForge / artifacts toggles.
  * Other runtime config (sandbox, ask-user, …) is not persisted for chat.
  */
 export function selectChatDraftSpecPreferences(spec: AgentSpec): AgentSpec {
   const webSearchEnabled = readWebSearchEnabled(spec);
   const trueforgeEnabled = readDraftTrueforgeEnabled(spec.config);
+  const artifactsEnabled = readArtifactsEnabled(spec);
   const config = {
     ...(webSearchEnabled !== undefined ? { webSearch: { enabled: webSearchEnabled } } : {}),
     ...(trueforgeEnabled !== undefined ? { trueforge: { enabled: trueforgeEnabled } } : {}),
+    ...(artifactsEnabled !== undefined ? { artifacts: { enabled: artifactsEnabled } } : {}),
   };
   return {
     model: spec.model,
@@ -140,13 +161,20 @@ export function selectAgentDraftSpecPreferences(spec: AgentSpec): AgentSpec {
   };
 }
 
+function withoutCustomModelParams(model: AgentSpec['model']): AgentSpec['model'] {
+  if (model.type !== 'fixed' || model.params === undefined) return model;
+  const params = Object.fromEntries(Object.entries(model.params).filter(([key]) => CONTROLLED_PARAM_KEYS.has(key)));
+  const { params: _previous, ...rest } = model;
+  return Object.keys(params).length > 0 ? { ...rest, params } : rest;
+}
+
 /**
  * Fresh New Agent seed after save/reset: keep model + runtime toggles, drop
- * instructions / initial messages / MCP / skills from the previous build.
+ * instructions / initial messages / MCP / skills / custom model params from the previous build.
  */
 export function freshAgentBuilderSeed(spec: AgentSpec): AgentSpec {
   return {
-    model: spec.model,
+    model: withoutCustomModelParams(spec.model),
     ...(spec.config !== undefined ? { config: spec.config } : {}),
   };
 }
@@ -379,25 +407,129 @@ export function memoryPreferenceToStore({
   });
 }
 
-function readStoredSpec(key: string): AgentSpec | null {
+/** Artifacts is a New Chat toggle, so only chat preferences store it. */
+export function persistedArtifactsEnabled(): boolean | undefined {
+  const stored = readDraftSpecPreferences('chat');
+  return stored == null ? undefined : readArtifactsEnabled(stored);
+}
+
+/** Replace the draft's artifacts value with the stored choice, if any. */
+function withStoredArtifactsPreference(spec: AgentSpec): AgentSpec {
+  const persistedEnabled = persistedArtifactsEnabled();
+  const { artifacts: _ignored, ...restConfig } = spec.config ?? {};
+  const config =
+    persistedEnabled === undefined ? restConfig : { ...restConfig, artifacts: { enabled: persistedEnabled } };
+  if (Object.keys(config).length > 0) return { ...spec, config };
+  const { config: _config, ...rest } = spec;
+  return rest;
+}
+
+/**
+ * Remember a New Chat artifacts choice. Without a sandbox or the capability, the draft holds a
+ * forced off that is not a choice, so the stored one (if any) is kept instead.
+ */
+export function artifactsPreferenceToStore({
+  spec,
+  artifactsAvailable,
+}: {
+  spec: AgentSpec;
+  artifactsAvailable: boolean;
+}): AgentSpec {
+  return artifactsAvailable ? spec : withStoredArtifactsPreference(spec);
+}
+
+function readStoredEntry(key: string): StoredDraftSpecPreferences | null {
   if (typeof window === 'undefined') return null;
   try {
     const stored: unknown = JSON.parse(window.localStorage.getItem(key) ?? 'null');
-    return isStoredDraftSpecPreferences(stored) ? stored.spec : null;
+    return isStoredDraftSpecPreferences(stored) ? stored : null;
   } catch {
     return null;
   }
 }
 
+function readStoredSpec(key: string): AgentSpec | null {
+  return readStoredEntry(key)?.spec ?? null;
+}
+
+/** False after logout clear so a still-mounted bridge / sibling tab cannot rewrite the prior user's seed. */
+let draftSpecPreferenceWritesEnabled = true;
+
+const DRAFT_SPEC_STORAGE_KEYS = [
+  DRAFT_SPEC_PREFERENCES_STORAGE_KEY,
+  CHAT_DRAFT_SPEC_PREFERENCES_STORAGE_KEY,
+  AGENT_DRAFT_SPEC_PREFERENCES_STORAGE_KEY,
+] as const;
+
+/** Chat/agent only — legacy key removal is migration, not logout. */
+const LOGOUT_DRAFT_SPEC_STORAGE_KEYS = [
+  CHAT_DRAFT_SPEC_PREFERENCES_STORAGE_KEY,
+  AGENT_DRAFT_SPEC_PREFERENCES_STORAGE_KEY,
+] as const;
+
+function isLogoutDraftSpecStorageKey(key: string): boolean {
+  for (const storageKey of LOGOUT_DRAFT_SPEC_STORAGE_KEYS) {
+    if (storageKey === key) return true;
+  }
+  return false;
+}
+
+function disableDraftSpecPreferenceWrites(): void {
+  draftSpecPreferenceWritesEnabled = false;
+}
+
+function removeDraftSpecPreferenceKeys(): void {
+  for (const key of DRAFT_SPEC_STORAGE_KEYS) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      // Storage unavailable; nothing persisted to clear.
+    }
+  }
+}
+
+/** Test-only: re-enable writes after `clearDraftSpecPreferences` in the same vitest worker. */
+export function resetDraftSpecPreferenceWritesForTests(): void {
+  draftSpecPreferenceWritesEnabled = true;
+}
+
 function writeStoredSpec(key: string, spec: AgentSpec): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || !draftSpecPreferenceWritesEnabled) return false;
   try {
-    const stored: StoredDraftSpecPreferences = { version: 1, spec };
+    const existing = readStoredEntry(key);
+    const stored: StoredDraftSpecPreferences = {
+      version: 1,
+      spec,
+      ...(existing?.autoModelDefaulted === true ? { autoModelDefaulted: true as const } : {}),
+    };
     window.localStorage.setItem(key, JSON.stringify(stored));
     return true;
   } catch {
     // Storage can be unavailable or full; in-memory carry-over still works.
     return false;
+  }
+}
+
+/** True until New Chat has been switched to Auto the first time the capability is enabled. */
+export function chatAutoModelDefaultPending(): boolean {
+  migrateLegacyDraftPreferences();
+  const entry = readStoredEntry(CHAT_DRAFT_SPEC_PREFERENCES_STORAGE_KEY);
+  return entry == null || entry.autoModelDefaulted !== true;
+}
+
+/** Persist Auto as the New Chat model and mark the one-time default as applied. */
+export function markChatAutoModelDefaulted(spec: AgentSpec): void {
+  if (typeof window === 'undefined' || !draftSpecPreferenceWritesEnabled) return;
+  try {
+    const stored: StoredDraftSpecPreferences = {
+      version: 1,
+      autoModelDefaulted: true,
+      // The live draft's artifacts may be a forced off, so keep the stored choice.
+      spec: withStoredArtifactsPreference(selectChatDraftSpecPreferences({ ...spec, model: AUTO_MODEL_PATCH })),
+    };
+    window.localStorage.setItem(CHAT_DRAFT_SPEC_PREFERENCES_STORAGE_KEY, JSON.stringify(stored));
+  } catch {
+    // Storage can be unavailable or full; in-memory carry-over still works.
   }
 }
 
@@ -432,4 +564,26 @@ export function readDraftSpecPreferences(kind: DraftPreferenceKind): AgentSpec |
 
 export function writeDraftSpecPreferences(kind: DraftPreferenceKind, spec: AgentSpec): void {
   writeStoredSpec(storageKeyForKind(kind), selectDraftSpecPreferences(spec, kind));
+}
+
+/** Removes all draft-spec keys so the next account on this origin starts from its own seed (call on logout). */
+export function clearDraftSpecPreferences(): void {
+  if (typeof window === 'undefined') return;
+  // Disable first: DraftSpecPreferenceBridge may still remember the prior draft until navigation unloads.
+  disableDraftSpecPreferenceWrites();
+  removeDraftSpecPreferenceKeys();
+}
+
+// Sibling tabs: chat/agent key removal means logout clear (not legacy migration).
+// Keep writes disabled until this tab reloads — re-enabling while the prior draft is still
+// in memory would restore another user's connector/approval seed after a later login.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.storageArea !== window.localStorage || event.newValue !== null) return;
+    // `key === null` means the other tab called `clear()` on the whole store.
+    if (event.key !== null && !isLogoutDraftSpecStorageKey(event.key)) return;
+    disableDraftSpecPreferenceWrites();
+    // Drop a race rewrite that landed before this event was handled.
+    removeDraftSpecPreferenceKeys();
+  });
 }

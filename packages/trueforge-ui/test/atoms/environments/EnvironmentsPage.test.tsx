@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AnalyticsProvider } from '@/analytics/AnalyticsProvider.js';
 import { AnalyticsEvents } from '@/analytics/events.js';
 import type { TrackAnalytics } from '@/analytics/types.js';
-import { EnvironmentsButton } from '@/atoms/EnvironmentsButton.js';
 import { EnvironmentsPage, PENDING_ENVIRONMENTS_POLL_INTERVAL_MS } from '@/atoms/environments/EnvironmentsPage.js';
+import { EnvironmentsButton } from '@/atoms/EnvironmentsButton.js';
 import { ToasterProvider } from '@/containers/ToasterContainer.js';
 import { CurrentUserProvider, type CurrentUser } from '@/contexts/CurrentUserContext.js';
+import { useServerQueryClient } from '@/server/queryClient.js';
+import { queryKeys } from '@/server/queryKeys.js';
 import { ServerProvider } from '@/server/ServerContext.js';
 import { ShellModeProvider } from '@/server/ShellModeContext.js';
 import type {
@@ -155,6 +157,52 @@ describe('EnvironmentsPage', () => {
     expect(screen.getByText('Enabled')).toBeInTheDocument();
     expect(screen.getByText('2 vCPU · 4 GB RAM · 10 GB disk')).toBeInTheDocument();
     expect(screen.getByText('1 allowed domain')).toBeInTheDocument();
+  });
+
+  it('sorts the loaded page by name and build status', async () => {
+    const base = sampleEnvironments[0];
+    if (base == null) throw new Error('expected a sample environment');
+    const environments: SandboxEnvironment[] = [
+      {
+        ...base,
+        id: 'e-zeta',
+        name: 'zeta-env',
+        description: '',
+        status: 'ready',
+        manifest: { ...base.manifest, name: 'zeta-env' },
+      },
+      {
+        ...base,
+        id: 'e-alpha',
+        name: 'alpha-env',
+        description: '',
+        status: 'failed',
+        manifest: { ...base.manifest, name: 'alpha-env' },
+      },
+      {
+        ...base,
+        id: 'e-mike',
+        name: 'mike-env',
+        description: '',
+        status: 'pending',
+        manifest: { ...base.manifest, name: 'mike-env' },
+      },
+    ];
+    renderPage({ environments });
+    await screen.findByText('zeta-env');
+
+    const rowNames = () =>
+      screen
+        .getAllByRole('row')
+        .slice(1)
+        .map(row => environments.find(env => row.querySelector('td')?.textContent?.includes(env.name))?.name ?? '');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Name' }));
+    expect(rowNames()).toEqual(['alpha-env', 'mike-env', 'zeta-env']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Build Status' }));
+    expect(rowNames()).toEqual(['alpha-env', 'mike-env', 'zeta-env']);
+    expect(screen.getByRole('columnheader', { name: 'Build Status' })).toHaveAttribute('aria-sort', 'ascending');
   });
 
   it('shows a friendly load error instead of raw fetch failures', async () => {
@@ -384,7 +432,7 @@ describe('EnvironmentsPage', () => {
     renderPage({ environmentOverrides: { deleteEnvironment }, track });
     fireEvent.click(await screen.findByRole('button', { name: 'Actions for python-data' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
-    const dialog = screen.getByRole('dialog');
+    const dialog = await screen.findByRole('dialog');
     Object.defineProperty(dialog, 'close', {
       configurable: true,
       value() {
@@ -409,6 +457,8 @@ describe('EnvironmentsPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Actions for python-data' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Set as default' }));
     await waitFor(() => expect(setDefaultEnvironment).toHaveBeenCalledWith({ name: 'python-data' }));
+    // Reopening the menu before it finishes closing swallows the next click.
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Set as default' })).toBeNull());
 
     fireEvent.click(await screen.findByRole('button', { name: 'Actions for python-data' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Disable' }));
@@ -519,13 +569,102 @@ describe('EnvironmentsPage', () => {
     renderPage({ environmentOverrides: { deleteEnvironment } });
     fireEvent.click(await screen.findByRole('button', { name: 'Actions for python-data' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
-    const dialog = screen.getByRole('dialog');
+    const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
 
     await waitFor(() => expect(deleteEnvironment).toHaveBeenCalledWith({ name: 'python-data' }));
     expect(await screen.findByText('Request failed (409)')).toBeInTheDocument();
     expect(screen.getByText('Environment is still referenced by an agent')).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('reuses the cached environments list on remount within stale time', async () => {
+    const listEnvironments = vi.fn(async () => ({ data: sampleEnvironments }));
+    const environmentServer = createMockSandboxEnvironmentServer({ listEnvironments });
+    const server = createMockAgentUIServer({
+      catalog: createMockCatalog(),
+      sandboxEnvironments: environmentServer,
+      permissions: defaultPermissions(sampleEnvironments),
+    });
+
+    function Harness({ showPage }: { showPage: boolean }) {
+      return (
+        <ServerProvider server={server}>
+          <CurrentUserProvider currentUser={{ subjectId: 'user-1', displayName: 'alice' }}>
+            <ShellModeProvider agentConfig={{ mode: 'AgentLibraryWithComposer' }}>
+              <ToasterProvider>{showPage ? <EnvironmentsPage /> : null}</ToasterProvider>
+            </ShellModeProvider>
+          </CurrentUserProvider>
+        </ServerProvider>
+      );
+    }
+
+    const { rerender } = render(<Harness showPage />);
+    await waitFor(() => {
+      expect(screen.getByText('python-data')).toBeInTheDocument();
+    });
+    expect(listEnvironments).toHaveBeenCalledTimes(1);
+
+    rerender(<Harness showPage={false} />);
+    expect(screen.queryByText('python-data')).not.toBeInTheDocument();
+
+    rerender(<Harness showPage />);
+    await waitFor(() => {
+      expect(screen.getByText('python-data')).toBeInTheDocument();
+    });
+    expect(listEnvironments).toHaveBeenCalledTimes(1);
+  });
+
+  it('refetches the environments list after delete', async () => {
+    const listEnvironments = vi.fn(async () => ({ data: sampleEnvironments }));
+    const deleteEnvironment = vi.fn(async () => {});
+    const environmentServer = createMockSandboxEnvironmentServer({ listEnvironments, deleteEnvironment });
+    const server = createMockAgentUIServer({
+      catalog: createMockCatalog(),
+      sandboxEnvironments: environmentServer,
+      permissions: defaultPermissions(sampleEnvironments),
+    });
+    let queryClient: ReturnType<typeof useServerQueryClient> | undefined;
+    function Capture() {
+      queryClient = useServerQueryClient();
+      return <EnvironmentsPage />;
+    }
+
+    render(
+      <ServerProvider server={server}>
+        <CurrentUserProvider currentUser={{ subjectId: 'user-1', displayName: 'alice' }}>
+          <ShellModeProvider agentConfig={{ mode: 'AgentLibraryWithComposer' }}>
+            <ToasterProvider>
+              <Capture />
+            </ToasterProvider>
+          </ShellModeProvider>
+        </CurrentUserProvider>
+      </ServerProvider>,
+    );
+    if (queryClient == null) throw new Error('query client missing');
+    const client = queryClient;
+    // Inactive detail entry under environments.all() — stays invalidated after the live list refetches.
+    const detailKey = queryKeys.environments.detail('python-data');
+    const sample = sampleEnvironments[0];
+    if (sample === undefined) throw new Error('expected sample environment');
+    await client.fetchQuery({
+      queryKey: detailKey,
+      queryFn: async () => sample,
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Actions for python-data' }));
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+    expect(listEnvironments).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => expect(deleteEnvironment).toHaveBeenCalledWith({ name: 'python-data' }));
+    await waitFor(() => {
+      expect(listEnvironments.mock.calls.length).toBeGreaterThan(1);
+    });
+    expect(client.getQueryState(detailKey)?.isInvalidated).toBe(true);
   });
 });
 

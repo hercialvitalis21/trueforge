@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SessionsPage } from '@/atoms/agent-details/SessionsPage.js';
+import { SESSION_LIST_POLL_INTERVAL_MS } from '@/atoms/lib/sessionListPoll.js';
 import { ToasterProvider } from '@/containers/ToasterContainer.js';
 import { ServerProvider } from '@/server/ServerContext.js';
 import { ShellModeProvider } from '@/server/ShellModeContext.js';
@@ -41,6 +42,7 @@ const draftRow: SessionListEntry = {
 
 type ListSessionsRequest = {
   agentId?: string;
+  createdByMe?: boolean;
   startTimestamp?: string;
   endTimestamp?: string;
 };
@@ -115,7 +117,13 @@ function renderPage({
   const server = createMockAgentUIServer({
     getSession,
     searchAgents: vi.fn(async () => ({
-      data: [{ agentId: 'agent-1', name: 'release-notes-writer', agentSpec: { model: { name: 'openai/gpt-5.1' } } }],
+      data: [
+        {
+          agentId: 'agent-1',
+          name: 'release-notes-writer',
+          agentSpec: { model: { type: 'fixed' as const, name: 'openai/gpt-5.1' } },
+        },
+      ],
     })),
     sessions: { getAgent: vi.fn(), getCodeSnippets: vi.fn(), listSessions, listSessionEvents },
     ...(deleteSession == null ? {} : { deleteSession }),
@@ -159,6 +167,7 @@ describe('SessionsPage', () => {
       }),
     );
     expect(request?.agentId).toBeUndefined();
+    expect(request?.createdByMe).toBeUndefined();
     expect(request?.startTimestamp).toBeDefined();
     expect(request?.endTimestamp).toBeDefined();
     if (request?.startTimestamp == null || request.endTimestamp == null) {
@@ -168,6 +177,20 @@ describe('SessionsPage', () => {
     expect(window.location.search).toContain('view=sessions');
     expect(screen.getByRole('button', { name: 'Last 30 days' })).toBeInTheDocument();
     expect(screen.getByRole('separator', { name: 'Resize session list' })).toHaveClass('w-0');
+  });
+
+  it('lists only the current user sessions when Created by is Me', async () => {
+    window.history.replaceState(null, '', '/?view=sessions&createdByMe=true');
+    const { listSessions } = renderPage();
+    expect(await screen.findByText('Named session')).toBeInTheDocument();
+    expect(listSessions).toHaveBeenCalledWith(expect.objectContaining({ createdByMe: true }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show sessions' }));
+    fireEvent.click(screen.getByRole('option', { name: 'All sessions' }));
+    await waitFor(() => {
+      expect(listSessions).toHaveBeenLastCalledWith(expect.not.objectContaining({ createdByMe: true }));
+    });
+    expect(window.location.search).not.toContain('createdByMe');
   });
 
   it('labels sessions created by a schedule run', async () => {
@@ -274,6 +297,31 @@ describe('SessionsPage', () => {
     expect(await screen.findByRole('heading', { name: 'Unable to load session' })).toBeInTheDocument();
     expect(screen.getByText('Only the session creator can access this session')).toBeInTheDocument();
     expect(window.location.search).toContain('sessionId=sess-1');
+  });
+
+  it('keeps the loaded session visible when a background reload of its detail fails', async () => {
+    window.history.replaceState(null, '', '/?view=sessions&sessionId=sess-1');
+    let detailCalls = 0;
+    const getSession = vi.fn(async (): Promise<Session> => {
+      detailCalls += 1;
+      if (detailCalls > 1) throw new Error('network down');
+      return {
+        id: 'sess-1',
+        title: 'Named session',
+        isMutable: false,
+        createdAt: namedRow.createdAt,
+        updatedAt: namedRow.updatedAt,
+      };
+    });
+    renderPage({ listSessions: vi.fn(async () => ({ data: [namedRow] })), getSession });
+
+    await screen.findByRole('heading', { name: 'Named session' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Reload sessions' }));
+    await waitFor(() => expect(getSession).toHaveBeenCalledTimes(2));
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 0)));
+
+    expect(screen.queryByRole('heading', { name: 'Unable to load session' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Named session' })).toBeInTheDocument();
   });
 
   it('copies the no-router shared-session query URL for the selected session', async () => {
@@ -419,15 +467,44 @@ describe('SessionsPage', () => {
     renderPage();
 
     expect(await screen.findByRole('button', { name: 'Load recent sessions' })).toBeInTheDocument();
-    const row = screen.getByText('Draft session');
+    const row = await screen.findByText('Draft session');
     fireEvent.click(row.closest('button') ?? row);
 
     expect(screen.getByRole('button', { name: 'Load recent sessions' })).toBeInTheDocument();
   });
 
+  it('polls the list only while a row has a live turn', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const running: SessionListEntry = {
+        ...namedRow,
+        lastTurnDetails: { id: 'turn-1', state: { status: 'running' } },
+      };
+      const listSessions = vi
+        .fn()
+        .mockResolvedValueOnce({ data: [running, draftRow] })
+        .mockResolvedValue({ data: [namedRow, draftRow] });
+      renderPage({ listSessions });
+
+      await screen.findByText('Named session');
+      expect(listSessions).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(SESSION_LIST_POLL_INTERVAL_MS);
+      await waitFor(() => expect(listSessions).toHaveBeenCalledTimes(2));
+
+      await vi.advanceTimersByTimeAsync(SESSION_LIST_POLL_INTERVAL_MS * 2);
+      expect(listSessions).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('deletes only after the confirmation dialog is accepted', async () => {
-    const deleteSession = vi.fn(async () => undefined);
-    renderPage({ deleteSession });
+    let rows = [namedRow, draftRow];
+    const deleteSession = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+      rows = rows.filter(row => row.id !== sessionId);
+    });
+    renderPage({ deleteSession, listSessions: vi.fn(async () => ({ data: rows })) });
 
     fireEvent.click(await screen.findByRole('button', { name: 'Actions for Named session' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
@@ -445,8 +522,8 @@ describe('SessionsPage', () => {
 
     await waitFor(() => {
       expect(deleteSession).toHaveBeenCalledWith({ sessionId: 'sess-1' });
+      expect(screen.queryByText('Named session')).not.toBeInTheDocument();
     });
-    expect(screen.queryByText('Named session')).not.toBeInTheDocument();
     expect(screen.getByText('Draft session')).toBeInTheDocument();
   });
 
@@ -537,6 +614,167 @@ describe('SessionsPage', () => {
     await waitFor(() => {
       expect(listSessions).toHaveBeenCalledTimes(2);
       expect(getSession).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('refetches session detail and events from the detail header reload', async () => {
+    window.history.replaceState(null, '', '/?view=sessions&sessionId=sess-1');
+    const runningRow: SessionListEntry = {
+      ...namedRow,
+      lastTurnDetails: { id: 'turn-running', state: { status: 'running' } },
+    };
+    const runningEvents: SessionEventItem[] = [
+      {
+        turnId: 'turn-running',
+        event: {
+          type: 'turn.created',
+          id: 'c-running',
+          turnId: 'turn-running',
+          previousTurnId: null,
+          input: [{ type: 'user.message', content: 'in flight' }],
+          state: { status: 'running' },
+          createdAt: '2026-01-01T00:00:00.000Z',
+          threadId: null,
+        },
+      },
+      {
+        turnId: 'turn-running',
+        event: {
+          type: 'model.message',
+          id: 'm1',
+          threadId: 'main',
+          content: 'partial assistant text',
+          createdAt: '2026-01-01T00:00:01.000Z',
+        },
+      },
+    ];
+    const listSessions = vi.fn(async () => ({ data: [runningRow] }));
+    const listSessionEvents = vi.fn(async () => ({ data: runningEvents }));
+    const getSession = vi.fn(async (): Promise<Session> => ({
+      id: 'sess-1',
+      title: 'Named session',
+      isMutable: false,
+      createdAt: namedRow.createdAt,
+      updatedAt: namedRow.updatedAt,
+      lastTurnDetails: { id: 'turn-running', state: { status: 'running' } },
+    }));
+
+    renderPage({
+      listSessions,
+      listSessionEvents,
+      getSession,
+    });
+
+    await screen.findByRole('heading', { name: 'Named session' });
+    expect(await screen.findByText('Turn is still in running, all events might not be visible')).toBeInTheDocument();
+
+    expect(listSessions).toHaveBeenCalledTimes(1);
+    expect(getSession).toHaveBeenCalledTimes(1);
+    expect(listSessionEvents).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload session' }));
+
+    await waitFor(() => {
+      expect(getSession).toHaveBeenCalledTimes(2);
+      expect(listSessionEvents).toHaveBeenCalledTimes(2);
+    });
+    expect(listSessions).toHaveBeenCalledTimes(1);
+  });
+  describe('running-turn reload keeps the timeline', () => {
+    const runningRow: SessionListEntry = {
+      ...namedRow,
+      lastTurnDetails: { id: 'turn-running', state: { status: 'running' } },
+    };
+    const eventsWithText = (text: string): SessionEventItem[] => [
+      {
+        turnId: 'turn-running',
+        event: {
+          type: 'turn.created',
+          id: 'c-running',
+          turnId: 'turn-running',
+          previousTurnId: null,
+          input: [{ type: 'user.message', content: text }],
+          state: { status: 'running' },
+          createdAt: '2026-01-01T00:00:00.000Z',
+          threadId: null,
+        },
+      },
+    ];
+    const runningSession = (updatedAt: string): Session => ({
+      id: 'sess-1',
+      title: 'Named session',
+      isMutable: false,
+      createdAt: namedRow.createdAt,
+      updatedAt,
+      lastTurnDetails: { id: 'turn-running', state: { status: 'running' } },
+    });
+
+    it('keeps the last timeline when the reload events request fails', async () => {
+      window.history.replaceState(null, '', '/?view=sessions&sessionId=sess-1');
+      const getSession = vi
+        .fn<() => Promise<Session>>()
+        .mockResolvedValueOnce(runningSession('2026-01-01T00:12:00.000Z'))
+        .mockResolvedValue(runningSession('2026-01-01T00:13:00.000Z'));
+      const listSessionEvents = vi
+        .fn<() => Promise<{ data: SessionEventItem[] }>>()
+        .mockResolvedValueOnce({ data: eventsWithText('first load') })
+        .mockRejectedValue(new Error('events down'));
+      const listSessions = vi.fn(async () => ({ data: [runningRow] }));
+
+      renderPage({ listSessions, listSessionEvents, getSession });
+      expect(await screen.findByText('first load')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reload session' }));
+
+      await waitFor(() => {
+        expect(listSessionEvents).toHaveBeenCalledTimes(2);
+      });
+      expect(screen.queryByText('Unable to load session')).not.toBeInTheDocument();
+      expect(screen.getByText('first load')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Reload session' })).toBeInTheDocument();
+    });
+
+    it('does not show the previous server events after a server swap', async () => {
+      window.history.replaceState(null, '', '/?view=sessions&sessionId=sess-1');
+      const buildServer = ({ text, pending }: { text: string; pending: boolean }) =>
+        createMockAgentUIServer({
+          getSession: vi.fn(async () => runningSession('2026-01-01T00:12:00.000Z')),
+          searchAgents: vi.fn(async () => ({ data: [] })),
+          sessions: {
+            getAgent: vi.fn(),
+            getCodeSnippets: vi.fn(),
+            listSessions: vi.fn(async () => ({ data: [runningRow] })),
+            listSessionEvents: vi.fn(() =>
+              pending
+                ? new Promise<{ data: SessionEventItem[] }>(() => {})
+                : Promise.resolve({ data: eventsWithText(text) }),
+            ),
+          },
+        });
+      const ui = (server: ReturnType<typeof buildServer>) => (
+        <SlotsProvider>
+          <ToasterProvider>
+            <ServerProvider server={server}>
+              <ShellModeProvider>
+                <SessionsPage />
+              </ShellModeProvider>
+            </ServerProvider>
+          </ToasterProvider>
+        </SlotsProvider>
+      );
+
+      const { rerender } = render(ui(buildServer({ text: 'server one events', pending: false })));
+      expect(await screen.findByText('server one events')).toBeInTheDocument();
+
+      const newServer = buildServer({ text: 'unused', pending: true });
+      const newServerListEvents = newServer.sessions?.listSessionEvents;
+      rerender(ui(newServer));
+
+      // The new server's events request is in flight; the old server's timeline must already be gone.
+      await waitFor(() => {
+        expect(newServerListEvents).toHaveBeenCalled();
+      });
+      expect(screen.queryByText('server one events')).not.toBeInTheDocument();
     });
   });
 });

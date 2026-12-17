@@ -27,7 +27,7 @@ const AGENT: AgentRecord = {
   tenant_id: 'acme',
   name: 'named',
   description: 'Test agent.',
-  manifest: AgentSpecSchema.parse({ model: { name: 'p/m' } }),
+  manifest: AgentSpecSchema.parse({ model: { type: 'fixed', name: 'p/m' } }),
   external_id: 'ext-agent',
   created_by_subject: { subject_id: 'user-1', subject_type: 'user', subject_display_name: 'User' },
   created_at: '2026-01-01T00:00:00.000Z',
@@ -39,10 +39,8 @@ describe('callerAccessToken', () => {
     await expect(callerAccessToken(CONTEXT)()).resolves.toBe('caller-token');
   });
 
-  it('rejects with 401 before any call is attempted when the caller has no token', () => {
-    expect(() => callerAccessToken({ ...CONTEXT, user_credential: null })).toThrow(
-      expect.objectContaining({ status: 401 }),
-    );
+  it('rejects with 401 when resolved and the caller has no token', async () => {
+    await expect(callerAccessToken({ ...CONTEXT, user_credential: null })()).rejects.toMatchObject({ status: 401 });
   });
 });
 
@@ -99,6 +97,28 @@ describe('savedAgentAccess', () => {
     });
     await expect(access.resolveServiceFoundryAuthorization()).resolves.toBe('agent-token');
     expect(client.vendToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('vends without a subject when the agent acts on its own', async () => {
+    const client = {
+      vendToken: jest.fn().mockResolvedValue({ subjectToken: 'agent-token', actorToken: 'agent-token' }),
+    };
+    const access = savedAgentAccess({
+      client,
+      requestContext: {
+        ...CONTEXT,
+        subject: { id: 'ext-agent', type: 'agent', display_name: 'named' },
+        user_credential: null,
+      },
+      agent: AGENT,
+      logger: LOGGER,
+    });
+
+    await expect(access.resolveGatewayAuthorization()).resolves.toEqual({
+      type: 'exchanged',
+      subjectToken: 'agent-token',
+    });
+    expect(client.vendToken).toHaveBeenCalledWith({ agentId: 'ext-agent', tenantName: 'acme' });
   });
 
   it('vends again after a failed exchange', async () => {

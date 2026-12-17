@@ -1,0 +1,162 @@
+name: Push sandbox image
+
+# main / dispatch: push trueforge-sandbox:<sha>, then open a PR that updates sandboxImage.json.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/trueforge-core/scripts/sandbox/**'
+
+concurrency:
+  group: push-sandbox-image
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and push sandbox image
+    uses: truefoundry/github-workflows-public/.github/workflows/build.yml@main
+    permissions:
+      id-token: write
+      contents: read
+      packages: write
+    with:
+      artifactory_oidc_provider_name: github-jfrog-trueforge
+      artifactory_registry_url: ${{ vars.TRUEFOUNDRY_ARTIFACTORY_REGISTRY_URL }}
+      artifactory_repository_url: ${{ vars.TRUEFOUNDRY_ARTIFACTORY_PUBLIC_REPOSITORY }}
+      # TODO: set enable_quay: true and quay_org once quay-push GitHub Environment + Quay robot federation are configured for this public repo.
+      enable_quay: false
+      image_artifact_name: trueforge-sandbox
+      image_tag: ${{ github.sha }}
+      image_context: packages/trueforge-core/scripts/sandbox
+      dockerfile_path: packages/trueforge-core/scripts/sandbox/sandbox.Dockerfile
+      # Dockerfile downloads linux-amd64 helm/nats binaries only.
+      platforms: linux/amd64
+      enable_jfrog: true
+      enable_public_ecr: false
+      enable_sign: true
+
+  print-uri:
+    name: Print pushed image URI
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          IMAGE_URI: ${{ vars.TRUEFOUNDRY_ARTIFACTORY_PUBLIC_REPOSITORY }}/trueforge-sandbox:${{ github.sha }}
+        run: |
+          echo "Pushed image URI: $IMAGE_URI"
+          echo "\`$IMAGE_URI\`" >> "$GITHUB_STEP_SUMMARY"
+
+  pin:
+    name: Open SANDBOX_IMAGE_URI pin PR
+    if: github.ref == 'refs/heads/main'
+    needs: [build]
+    runs-on: ubuntu-latest
+    environment: trueforge-internal
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - id: image
+        env:
+          REPO: ${{ vars.TRUEFOUNDRY_ARTIFACTORY_PUBLIC_REPOSITORY }}
+          SHA: ${{ github.sha }}
+        run: echo "uri=${REPO}/trueforge-sandbox:${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Write sandboxImage.json
+        id: pin-uri
+        env:
+          IMAGE_URI: ${{ steps.image.outputs.uri }}
+        run: |
+          set -euo pipefail
+          path=packages/trueforge-core/src/core/sandbox/sandboxImage.json
+          jq -n --arg uri "$IMAGE_URI" '{uri: $uri}' >"$path"
+          if git diff --quiet -- "$path"; then
+            echo "changed=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.pin-uri.outputs.changed == 'true'
+        run: bash scripts/changeset-sandbox-image.sh
+
+      - name: Join the tailnet for GitHub egress
+        if: steps.pin-uri.outputs.changed == 'true'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_CI_PUSH_SANDBOX_IMAGE_CLIENT_ID }}
+          audience: ${{ secrets.TS_CI_PUSH_SANDBOX_IMAGE_AUDIENCE }}
+          tags: tag:ci-github-egress
+          hostname: gh-trueforge-sandbox-${{ github.run_id }}
+
+      - id: app-token
+        if: steps.pin-uri.outputs.changed == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.TRUEFORGE_DEV_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TRUEFORGE_DEV_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open and merge the pin PR
+        if: steps.pin-uri.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          IMAGE_URI: ${{ steps.image.outputs.uri }}
+          SHA: ${{ github.sha }}
+          HUSKY: '0'
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${APP_SLUG}[bot]@users.noreply.github.com"
+          git add packages/trueforge-core/src/core/sandbox/sandboxImage.json .changeset
+          if [ -n "$(git diff --name-only)" ] || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+            echo "::error::sandbox pin left files outside sandboxImage.json and .changeset"
+            git status --porcelain
+            exit 1
+          fi
+          git commit -m "chore: update sandbox image ${SHA}"
+          git push --force origin "HEAD:refs/heads/release-sandbox-image"
+
+          find_pr() {
+            gh pr list --repo "$GITHUB_REPOSITORY" --head release-sandbox-image \
+              --base main --state open --json number --jq '.[0].number // empty'
+          }
+          PR="$(find_pr)"
+          if [ -z "$PR" ]; then
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head release-sandbox-image \
+              --title "chore: update sandbox image ${SHA}" \
+              --body "$(printf 'Pushed `%s`. Merge so `release.yml` can publish the pin.\nExisting tenants stay on `build_metadata`.\n' "$IMAGE_URI")"
+            PR="$(find_pr)"
+          fi
+          if [ -z "$PR" ]; then
+            echo "::error::could not open or find the sandbox pin PR"
+            exit 1
+          fi
+          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash --auto
+          # Ready PRs enter the merge queue directly; autoMergeRequest stays null.
+          # Pending-check PRs get autoMergeRequest. Detect both via GraphQL.
+          OWNER="${GITHUB_REPOSITORY%/*}"
+          NAME="${GITHUB_REPOSITORY#*/}"
+          read -r STATE IN_QUEUE AUTO < <(gh api graphql \
+            -f query='query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){state isInMergeQueue autoMergeRequest{enabledAt}}}}' \
+            -F o="$OWNER" -F n="$NAME" -F p="$PR" \
+            --jq '[.data.repository.pullRequest.state, (.data.repository.pullRequest.isInMergeQueue | tostring), (.data.repository.pullRequest.autoMergeRequest != null | tostring)] | @tsv')
+          if [ "$STATE" = "MERGED" ] || [ "$IN_QUEUE" = "true" ] || [ "$AUTO" = "true" ]; then
+            echo "Sandbox pin PR #${PR} state=${STATE} queue=${IN_QUEUE} auto=${AUTO}"
+          else
+            echo "::error::sandbox pin PR #${PR} did not merge or queue (state=${STATE})"
+            exit 1
+          fi

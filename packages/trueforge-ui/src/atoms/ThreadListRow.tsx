@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import { Icon } from '../icons/Icon.js';
 import type { TurnStatus } from '../server/types.js';
 import { StatusDot } from './agent-chat/StatusDot.js';
-import { auiButtonClass } from './lib/buttonClasses.js';
+import { auiButtonClass, shellHoverClassName, shellSelectedClassName } from './lib/buttonClasses.js';
 import { cn } from './lib/cn.js';
 import {
   formatRelativeShort,
@@ -15,31 +15,27 @@ import {
   lastTurnStatusLabel,
 } from './lib/threadListMeta.js';
 import { useIsMobile } from './lib/useIsMobile.js';
+import { ShellLink } from './primitives/ShellLink.js';
 import { Tooltip } from './primitives/Tooltip.js';
 
 export type ThreadListRowProps = {
   title: string;
   active: boolean;
   onSelect: () => void;
-  /** Named-agent label under the title (from session.agentName). */
+  /** Session deep-link href for right-click / open-in-new-tab. */
+  href?: string;
+  /** Try-agent rows: agent icon at rest, kebab on hover. */
+  showTryAgentIcon?: boolean;
+  /** Shown under the title in the hover tip when set. */
   agentName?: string;
   /** Last-turn status for trailing status dot / running title shimmer. */
   lastTurnStatus?: TurnStatus;
-  /** Shown as compact relative time on the right. */
+  /** Hover-tip age only (not shown in the row). */
   lastMessageAt?: Date;
   /** Overflow actions (e.g. rename / delete menu) — rendered as a sibling of the title button. */
   actions?: ReactNode;
   className?: string;
 };
-
-function ThreadListAgentName({ agentName }: { agentName: string }) {
-  return (
-    <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[0.75rem] text-text-secondary">
-      <Icon name="bot" className="shrink-0" />
-      <span className="truncate">{agentName}</span>
-    </span>
-  );
-}
 
 function ThreadListRunningDots() {
   // Same geometry as Lucide `ellipsis` (r=1, centers at 5/12/19 in a 24 viewBox).
@@ -63,13 +59,22 @@ function ThreadListRunningDots() {
   );
 }
 
-function ThreadListRowHoverTip({ title, age }: { title: string; age?: string }) {
+function ThreadListRowHoverTip({ title, age, agentName }: { title: string; age?: string; agentName?: string }) {
   return (
-    <span className="flex w-full min-w-0 items-start gap-3 text-left">
-      <span className="min-w-0 flex-1 overflow-y-auto whitespace-normal break-words font-medium text-text-primary">
-        {title}
+    <span className="flex w-full min-w-0 flex-col gap-1 text-left">
+      <span className="flex w-full min-w-0 items-start gap-3">
+        <span className="min-w-0 flex-1 overflow-y-auto whitespace-normal break-words font-medium text-text-primary">
+          {title}
+        </span>
+        {age != null ? <span className="shrink-0 text-xs text-text-secondary tabular-nums">{age}</span> : null}
       </span>
-      {age != null ? <span className="shrink-0 text-xs text-text-secondary tabular-nums">{age}</span> : null}
+      {/* Keep the agent row visible: max-height on the tip must not clip it under a long title. */}
+      {agentName != null && agentName.length > 0 ? (
+        <span className="flex shrink-0 min-w-0 items-center gap-1 text-xs text-text-secondary">
+          <Icon name="agent-2" className="size-3 shrink-0" />
+          <span className="min-w-0 truncate">{agentName}</span>
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -78,6 +83,8 @@ export function ThreadListRow({
   title,
   active,
   onSelect,
+  href,
+  showTryAgentIcon = false,
   agentName,
   lastTurnStatus,
   lastMessageAt,
@@ -85,14 +92,47 @@ export function ThreadListRow({
   className,
 }: ThreadListRowProps) {
   const isMobile = useIsMobile();
-  const statusDotClass = lastTurnStatusDotClass(lastTurnStatus);
-  const statusLabel = lastTurnStatusLabel(lastTurnStatus);
+  const statusDotClass = lastTurnStatusDotClass({
+    status: lastTurnStatus,
+    ...(lastMessageAt != null ? { activityAt: lastMessageAt } : {}),
+  });
   const running = isRunningTurnStatus(lastTurnStatus);
   const paused = isPausedTurnStatus(lastTurnStatus);
+  // Chat history keeps paused chrome; failed runs are session-list only.
+  const statusLabel = running || statusDotClass != null ? lastTurnStatusLabel(lastTurnStatus) : undefined;
   const age = lastMessageAt != null ? formatRelativeShort(lastMessageAt) : undefined;
-  // Paused/error → status dot; running → jumping dots; otherwise relative age.
-  const relative = !running && statusDotClass == null ? age : undefined;
-  const hasTrailing = running || relative != null || statusDotClass != null || actions != null;
+  const showAgentIcon = showTryAgentIcon && !running && statusDotClass == null;
+  const hasTrailing = running || statusDotClass != null || showAgentIcon || actions != null;
+  const titleClassName = auiButtonClass({
+    variant: 'ghost',
+    className: cn(
+      '!justify-start h-auto min-h-8 min-w-0 flex-1 overflow-hidden rounded-[0.5rem] px-2.5 py-1.5 text-left font-normal shadow-none',
+      'bg-transparent text-inherit hover:bg-transparent hover:text-inherit',
+    ),
+  });
+  const titleContent = (
+    <span className="min-w-0 flex-1 overflow-hidden">
+      <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+        <span
+          data-slot="aui_thread-list-item-title"
+          className={cn(
+            'min-w-0 flex-1 truncate text-sm font-normal',
+            active ? 'text-inherit' : 'text-text-primary',
+            running && 'aui-text-shimmer',
+          )}
+        >
+          {title}
+        </span>
+        {/* Mobile: keep the paused dot next to the title when actions own the trailing slot. */}
+        {statusDotClass != null && actions != null ? (
+          <span data-slot="session-status-dot" className="shrink-0 md:hidden">
+            <StatusDot className="size-1.5" colorClassName={statusDotClass} pulse={paused} />
+          </span>
+        ) : null}
+        {statusLabel != null ? <span className="sr-only">{statusLabel}</span> : null}
+      </span>
+    </span>
+  );
 
   const row = (
     <div
@@ -100,43 +140,31 @@ export function ThreadListRow({
       data-active={active || undefined}
       className={cn(
         'group flex min-w-0 items-center gap-0.5 rounded-[0.5rem] transition-colors',
-        active
-          ? 'bg-dropdown-selected-item-bg text-dropdown-selected-item-text'
-          : 'text-text-secondary hover:bg-ghost-button-hover hover:text-text-primary',
+        active ? shellSelectedClassName : cn('border border-transparent text-text-secondary', shellHoverClassName),
         className,
       )}
     >
-      <button
-        type="button"
-        onClick={onSelect}
-        style={{ borderRadius: 'var(--thread-list-item-radius, 0.75rem)' }}
-        className={auiButtonClass({
-          variant: 'ghost',
-          className: cn(
-            '!justify-start h-auto min-h-8 min-w-0 flex-1 overflow-hidden rounded-[0.75rem] px-2.5 py-1.5 text-left font-normal shadow-none',
-            'bg-transparent hover:bg-transparent hover:text-inherit',
-            active ? 'text-dropdown-selected-item-text' : 'text-inherit',
-          ),
-        })}
-      >
-        <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className={cn('truncate text-sm font-normal text-text-primary', running && 'aui-text-shimmer')}>
-              {title}
-            </span>
-            {/* Mobile: keep the paused/error dot next to the title when actions own the trailing slot. */}
-            {statusDotClass != null && actions != null ? (
-              <span data-slot="session-status-dot" className="shrink-0 md:hidden">
-                <StatusDot className="size-1.5" colorClassName={statusDotClass} pulse={paused} />
-              </span>
-            ) : null}
-            {statusLabel != null ? <span className="sr-only">{statusLabel}</span> : null}
-          </span>
-          {agentName != null ? <ThreadListAgentName agentName={agentName} /> : null}
-        </span>
-      </button>
+      {href != null ? (
+        <ShellLink
+          href={href}
+          onNavigate={onSelect}
+          style={{ borderRadius: 'var(--thread-list-item-radius, 0.5rem)' }}
+          className={titleClassName}
+        >
+          {titleContent}
+        </ShellLink>
+      ) : (
+        <button
+          type="button"
+          onClick={onSelect}
+          style={{ borderRadius: 'var(--thread-list-item-radius, 0.5rem)' }}
+          className={titleClassName}
+        >
+          {titleContent}
+        </button>
+      )}
       {hasTrailing ? (
-        <div className="relative mr-1 size-7 shrink-0">
+        <div className="relative size-7 shrink-0">
           {statusDotClass != null ? (
             <span
               data-slot="session-status-dot"
@@ -151,25 +179,25 @@ export function ThreadListRow({
           ) : running ? (
             <span
               className={cn(
-                'pointer-events-none absolute inset-0 flex items-center justify-center text-text-primary transition-opacity',
+                'pointer-events-none absolute inset-0 flex items-center justify-center transition-opacity',
+                active ? 'text-inherit' : 'text-text-primary',
                 actions != null &&
                   'opacity-0 md:opacity-100 md:group-hover:opacity-0 md:group-focus-within:opacity-0 md:group-has-[[data-state=open]]:opacity-0',
               )}
             >
               <ThreadListRunningDots />
             </span>
-          ) : relative != null ? (
+          ) : showAgentIcon ? (
             <span
-              data-slot="aui_thread-list-item-age"
+              data-slot="aui_thread-list-item-agent-icon"
               className={cn(
-                'pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-text-secondary transition-opacity',
-                // md: variants survive host Tailwind tree-shaking (same set as AgentsLibrary).
-                // Bare group-hover:opacity-* is dropped from the example CSS bundle.
+                'pointer-events-none absolute inset-0 flex items-center justify-center transition-opacity',
+                active ? 'text-inherit' : 'text-text-secondary',
                 actions != null &&
                   'opacity-0 md:opacity-100 md:group-hover:opacity-0 md:group-focus-within:opacity-0 md:group-has-[[data-state=open]]:opacity-0',
               )}
             >
-              {relative}
+              <Icon name="agent-2" className="size-3.5" />
             </span>
           ) : null}
           {actions != null ? (
@@ -177,8 +205,7 @@ export function ThreadListRow({
               data-slot="aui_thread-list-item-actions"
               className={cn(
                 'absolute inset-0 flex items-center justify-center transition-opacity',
-                (running || relative != null || statusDotClass != null) &&
-                  'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 md:group-has-[[data-state=open]]:opacity-100',
+                'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 md:group-has-[[data-state=open]]:opacity-100',
               )}
             >
               {actions}
@@ -189,7 +216,6 @@ export function ThreadListRow({
     </div>
   );
 
-  // Desktop-only hover tip: full title + age (age still shows when the trailing slot is a status dot).
   return (
     <Tooltip
       side="right"
@@ -198,8 +224,14 @@ export function ThreadListRow({
       // Keep closed on mobile so the tip never covers the row on touch.
       {...(isMobile ? { open: false } : {})}
       triggerClassName="block min-w-0 w-full max-w-full"
-      className="box-border max-h-24 w-64 max-w-64 overflow-hidden whitespace-normal border border-border p-2.5 shadow-lg"
-      content={<ThreadListRowHoverTip title={title} {...(age == null ? {} : { age })} />}
+      className="box-border max-h-32 w-64 max-w-64 overflow-hidden whitespace-normal border border-border p-2.5 shadow-lg"
+      content={
+        <ThreadListRowHoverTip
+          title={title}
+          {...(age == null ? {} : { age })}
+          {...(agentName == null ? {} : { agentName })}
+        />
+      }
     >
       {row}
     </Tooltip>

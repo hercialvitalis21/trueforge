@@ -13,7 +13,12 @@ import type {
   SkillCatalogServer,
   WebSearchCatalogServer,
 } from '@/server/types.js';
-import { createMockAgentUIServer, createMockCatalog, tenantSessionSharing } from '../../server/mockServer.js';
+import {
+  autoNotConfigured,
+  createMockAgentUIServer,
+  createMockCatalog,
+  tenantSessionSharing,
+} from '../../server/mockServer.js';
 import { allSettingsSections } from '../../server/settingsCapabilityFixture.js';
 
 vi.mock('@/containers/SettingsBuilder/ModelSettings.js', () => ({
@@ -38,6 +43,10 @@ vi.mock('@/containers/SettingsBuilder/WebSearchSettings.js', () => ({
 
 vi.mock('@/containers/SettingsBuilder/MemorySettings.js', () => ({
   default: () => <div>Memory settings content</div>,
+}));
+
+vi.mock('@/containers/SettingsBuilder/AppearanceSettings.js', () => ({
+  default: () => <div>Appearance settings content</div>,
 }));
 
 async function unavailable(): Promise<never> {
@@ -135,9 +144,19 @@ describe('TruefoundrySettingsBuilder', () => {
 
     expect(screen.getByRole('button', { name: 'Models' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: 'Connectors' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Appearance' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Skills' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Sandbox' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Web search' })).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Model settings content')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+    await waitFor(() => {
+      expect(screen.getByText('Appearance settings content')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Models' }));
     await waitFor(() => {
       expect(screen.getByText('Model settings content')).toBeInTheDocument();
     });
@@ -193,6 +212,7 @@ describe('TruefoundrySettingsBuilder', () => {
         data: {
           sandbox: { enabled: true },
           skill: { enabled: true },
+          autoModelRouting: autoNotConfigured,
           sessionSharing: tenantSessionSharing,
           settings: { ...sections, webSearch: { enabled: true, manageProviders: false } },
         },
@@ -210,18 +230,70 @@ describe('TruefoundrySettingsBuilder', () => {
     expect(screen.queryByText('Model settings content')).not.toBeInTheDocument();
   });
 
+  it('keeps the Models tab for the Auto switch when the catalog capability is off', async () => {
+    const sections = allSettingsSections(false);
+    const server = createMockAgentUIServer({
+      catalog: createMockCatalog({}),
+      getCapabilities: async () => ({
+        data: {
+          sandbox: { enabled: true },
+          skill: { enabled: true },
+          autoModelRouting: { status: 'enabled' },
+          sessionSharing: tenantSessionSharing,
+          settings: {
+            ...sections,
+            webSearch: { enabled: true, manageProviders: false },
+            autoModelRouting: { enabled: true, manageProviders: true },
+          },
+        },
+      }),
+    });
+    render(<TestShell server={server} />);
+    await openSettings();
+
+    expect(await screen.findByRole('button', { name: 'Models' })).toBeInTheDocument();
+  });
+
+  it('hides the Models tab when Auto is set up but the caller may not change it', async () => {
+    const sections = allSettingsSections(false);
+    const server = createMockAgentUIServer({
+      catalog: createMockCatalog({ webSearchCatalog }),
+      getCapabilities: async () => ({
+        data: {
+          sandbox: { enabled: true },
+          skill: { enabled: true },
+          autoModelRouting: { status: 'disabled', reason: 'Auto mode is turned off for this tenant.' },
+          sessionSharing: tenantSessionSharing,
+          settings: { ...sections, webSearch: { enabled: true, manageProviders: false } },
+        },
+      }),
+    });
+    render(<TestShell server={server} />);
+    await openSettings();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Web search' })).toHaveAttribute('aria-current', 'page');
+    });
+    expect(screen.queryByRole('button', { name: 'Models' })).not.toBeInTheDocument();
+  });
+
   it('mounts web search for a host that only exposes the tenant configuration', async () => {
     const sections = allSettingsSections(false);
     const server = createMockAgentUIServer({
       catalog: createMockCatalog({}),
       configuration: {
-        getConfiguration: async () => ({ webSearch: { enabled: true }, memory: { enabled: true } }),
+        getConfiguration: async () => ({
+          webSearch: { enabled: true },
+          memory: { enabled: true },
+          autoModelRouting: { enabled: true, candidateModels: [] },
+        }),
         updateConfiguration: unavailable,
       },
       getCapabilities: async () => ({
         data: {
           sandbox: { enabled: true },
           skill: { enabled: true },
+          autoModelRouting: autoNotConfigured,
           sessionSharing: tenantSessionSharing,
           settings: { ...sections, webSearch: { enabled: true, manageProviders: false } },
         },
@@ -244,7 +316,11 @@ describe('TruefoundrySettingsBuilder', () => {
     const server = createMockAgentUIServer({
       catalog: createMockCatalog({}),
       configuration: {
-        getConfiguration: async () => ({ webSearch: { enabled: true }, memory: { enabled: true } }),
+        getConfiguration: async () => ({
+          webSearch: { enabled: true },
+          memory: { enabled: true },
+          autoModelRouting: { enabled: true, candidateModels: [] },
+        }),
         updateConfiguration: unavailable,
       },
     });
@@ -259,13 +335,18 @@ describe('TruefoundrySettingsBuilder', () => {
     const server = createMockAgentUIServer({
       catalog: createMockCatalog({}),
       configuration: {
-        getConfiguration: async () => ({ webSearch: { enabled: true }, memory: { enabled: true } }),
+        getConfiguration: async () => ({
+          webSearch: { enabled: true },
+          memory: { enabled: true },
+          autoModelRouting: { enabled: true, candidateModels: [] },
+        }),
         updateConfiguration: unavailable,
       },
       getCapabilities: async () => ({
         data: {
           sandbox: { enabled: true },
           skill: { enabled: true },
+          autoModelRouting: autoNotConfigured,
           sessionSharing: tenantSessionSharing,
           settings: { ...sections, memoryProviders: { enabled: false, manageProviders: true } },
         },
@@ -310,6 +391,7 @@ describe('TruefoundrySettingsBuilder', () => {
       data: {
         sandbox: { enabled: true, environments: { enabled: true } },
         skill: { enabled: true },
+        autoModelRouting: autoNotConfigured,
         sessionSharing: tenantSessionSharing,
         settings: allSettingsSections(true),
       },

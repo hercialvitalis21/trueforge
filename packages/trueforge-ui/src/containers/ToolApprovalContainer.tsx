@@ -33,6 +33,8 @@ type ToolApprovalContainerProps = {
   argsText?: string;
   /** Offer "for 10 minutes" / "in this session"; true when the runtime resolved a policy target. */
   supportsSessionPolicy?: boolean;
+  /** Deadline the answer stops being accepted; only Code Mode approvals carry one. */
+  expiresAt?: string;
   onRespond: (response: RespondToToolApprovalOptions) => Promise<void>;
 };
 
@@ -41,6 +43,7 @@ export function ToolApprovalContainer({
   toolName = '',
   argsText,
   supportsSessionPolicy = false,
+  expiresAt,
   onRespond,
 }: ToolApprovalContainerProps) {
   const ToolApprovalBar = useSlot('ToolApprovalBar');
@@ -49,7 +52,6 @@ export function ToolApprovalContainer({
   const displayToolName = innerToolName && mcpServer ? `${innerToolName} (${mcpServer})` : toolName;
   const [selectedDenyOptionId, setSelectedDenyOptionId] = useState<string | null>(null);
   const [denialReason, setDenialReason] = useState('');
-  const [showReasonError, setShowReasonError] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const options = useMemo<ToolApprovalOption[]>(
     () =>
@@ -86,11 +88,9 @@ export function ToolApprovalContainer({
   const onDenyOptionChange = useCallback((optionId: string | null) => {
     setSelectedDenyOptionId(optionId);
     setDenialReason('');
-    setShowReasonError(false);
   }, []);
   const onDenialReasonChange = useCallback((reason: string) => {
     setDenialReason(reason);
-    setShowReasonError(false);
   }, []);
   const submitResponse = useCallback(
     async (option: ToolApprovalChoice, reason?: string): Promise<boolean> => {
@@ -116,13 +116,9 @@ export function ToolApprovalContainer({
   const onReasonSubmit = useCallback(() => {
     if (!canManageSession || isSubmitting) return;
     const reason = denialReason.trim();
-    if (!reason) {
-      setShowReasonError(true);
-      return;
-    }
     const option = TOOL_APPROVAL_CHOICES.find(item => item.id === selectedDenyOptionId);
     if (option != null) {
-      void submitResponse(option, reason).then(submitted => {
+      void submitResponse(option, reason === '' ? undefined : reason).then(submitted => {
         if (submitted) onDenyOptionChange(null);
       });
     }
@@ -131,11 +127,11 @@ export function ToolApprovalContainer({
   return (
     <ToolApprovalBar
       toolName={displayToolName}
+      expiresAt={expiresAt}
       approveOptions={approveOptions.length > 0 ? approveOptions : undefined}
       denyOptions={denyOptions.length > 0 ? denyOptions : undefined}
       selectedDenyOption={selectedDenyOption}
       denialReason={denialReason}
-      showReasonError={showReasonError}
       disabled={!canManageSession || isSubmitting}
       onSelect={optionId => {
         const option = TOOL_APPROVAL_CHOICES.find(item => item.id === optionId);

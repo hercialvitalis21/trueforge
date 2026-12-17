@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ToolApprovalBar, type ApprovalOption } from '@/atoms/ToolApprovalBar.js';
@@ -28,15 +28,18 @@ describe('ToolApprovalBar', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Allow once' }));
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'More approval options' }));
     expect(screen.getByRole('menuitem', { name: 'Allow once' })).not.toHaveAttribute('aria-selected');
     fireEvent.click(screen.getByRole('menuitem', { name: 'Allow once' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More approval options' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Reject' }));
     expect(onSelect).toHaveBeenNthCalledWith(1, 'allow-once');
-    expect(onSelect).toHaveBeenNthCalledWith(2, 'reject');
+    expect(onSelect).toHaveBeenNthCalledWith(2, 'allow-once');
+    expect(onSelect).toHaveBeenNthCalledWith(3, 'reject');
   });
 
-  it('drives the controlled denial-reason workflow and error state', () => {
+  it('drives the controlled denial-reason workflow', () => {
     const onDenyOptionChange = vi.fn();
     const onDenialReasonChange = vi.fn();
     const onReasonSubmit = vi.fn();
@@ -49,7 +52,7 @@ describe('ToolApprovalBar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More approval options' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Deny' }));
     expect(onDenyOptionChange).toHaveBeenCalledWith('deny-with-reason');
 
@@ -59,7 +62,6 @@ describe('ToolApprovalBar', () => {
         denyOptions={[reasonOption]}
         selectedDenyOption={reasonOption}
         denialReason="unsafe"
-        showReasonError
         onSelect={() => {}}
         onDenyOptionChange={onDenyOptionChange}
         onDenialReasonChange={onDenialReasonChange}
@@ -69,12 +71,10 @@ describe('ToolApprovalBar', () => {
 
     expect(screen.getByText('Explain the denial')).toBeInTheDocument();
     expect(screen.getByText('filesystem:read')).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('Reason is required');
     const reasonInput = screen.getByRole('textbox', { name: 'Reason for denial' });
     expect(reasonInput).toHaveFocus();
-    expect(reasonInput).toHaveAttribute('aria-invalid', 'true');
-    expect(reasonInput).toHaveAttribute('aria-describedby', screen.getByRole('alert').id);
-    expect(reasonInput).toHaveClass('h-8');
+    expect(reasonInput).toHaveAttribute('placeholder', 'Enter reason for denial (optional)');
+    expect(reasonInput).toHaveClass('h-7');
     expect(screen.getByRole('button', { name: 'Submit' })).toHaveClass('h-6');
 
     fireEvent.change(reasonInput, { target: { value: 'new reason' } });
@@ -120,5 +120,47 @@ describe('ToolApprovalBar', () => {
     );
     expect(screen.getByText('Tool Approval Denied')).toBeInTheDocument();
     expect(screen.getByText('Reason: Policy blocked it')).toBeInTheDocument();
+  });
+
+  it('counts down to the approval deadline and then reads as expired', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    try {
+      render(<ToolApprovalBar toolName="shell" onSelect={() => {}} expiresAt="2026-01-01T00:00:44.000Z" readOnly />);
+
+      expect(screen.getByRole('timer')).toHaveAccessibleName('Approval expires in 00:44');
+      expect(screen.getByText('00:44')).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(screen.getByText('00:42')).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(42_000);
+      });
+      expect(screen.getByText('expired')).toBeInTheDocument();
+      expect(screen.getByRole('timer')).toHaveAccessibleName('Approval expired');
+
+      // The deadline passed, so nothing is left ticking.
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('omits the countdown without a deadline and once the approval is decided', () => {
+    const { rerender } = render(<ToolApprovalBar toolName="shell" onSelect={() => {}} />);
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument();
+
+    rerender(
+      <ToolApprovalBar
+        toolName="shell"
+        onSelect={() => {}}
+        expiresAt="2026-01-01T00:00:44.000Z"
+        status={{ type: 'approved' }}
+      />,
+    );
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument();
   });
 });

@@ -3,11 +3,16 @@ import { describe, expect, it } from 'vitest';
 import {
   canReuseMutableShell,
   formatRelativeShort,
+  isNewerActivityAt,
   isRunningTurnStatus,
   lastTurnStatusDotClass,
   lastTurnStatusLabel,
+  laterActivityAt,
+  PAUSED_STATUS_DOT_MAX_AGE_MS,
   readThreadAgentName,
+  readThreadIsCreateAgent,
   readThreadIsMutable,
+  readThreadLastActivityAt,
   readThreadLastTurnStatus,
   threadCustomWithLastTurnStatus,
   threadListIndicesByRecency,
@@ -43,13 +48,30 @@ describe('readThreadLastTurnStatus', () => {
 });
 
 describe('lastTurnStatusDotClass', () => {
-  it('maps paused and error; hides running, cancelled, and done', () => {
-    expect(lastTurnStatusDotClass('paused')).toBe('bg-warning-bg');
-    expect(lastTurnStatusDotClass('error')).toBe('bg-failure-bg');
-    expect(lastTurnStatusDotClass('cancelled')).toBeUndefined();
-    expect(lastTurnStatusDotClass('running')).toBeUndefined();
-    expect(lastTurnStatusDotClass('done')).toBeUndefined();
-    expect(lastTurnStatusDotClass(null)).toBeUndefined();
+  const now = new Date('2026-11-16T12:00:00.000Z');
+
+  it('maps recent paused; hides stale paused, error, running, cancelled, and done', () => {
+    expect(
+      lastTurnStatusDotClass({
+        status: 'paused',
+        activityAt: new Date(now.getTime() - PAUSED_STATUS_DOT_MAX_AGE_MS),
+        now,
+      }),
+    ).toBe('bg-warning-bg');
+    expect(
+      lastTurnStatusDotClass({
+        status: 'paused',
+        activityAt: new Date(now.getTime() - PAUSED_STATUS_DOT_MAX_AGE_MS - 1),
+        now,
+      }),
+    ).toBeUndefined();
+    expect(lastTurnStatusDotClass({ status: 'paused', now })).toBe('bg-warning-bg');
+    expect(lastTurnStatusDotClass({ status: 'paused', activityAt: new Date('invalid'), now })).toBe('bg-warning-bg');
+    expect(lastTurnStatusDotClass({ status: 'error', now })).toBeUndefined();
+    expect(lastTurnStatusDotClass({ status: 'cancelled', now })).toBeUndefined();
+    expect(lastTurnStatusDotClass({ status: 'running', now })).toBeUndefined();
+    expect(lastTurnStatusDotClass({ status: 'done', now })).toBeUndefined();
+    expect(lastTurnStatusDotClass({ status: null, now })).toBeUndefined();
   });
 });
 
@@ -80,12 +102,37 @@ describe('threadCustomWithLastTurnStatus', () => {
     });
     expect(custom).toEqual({ isMutable: true, lastTurnStatus: 'running' });
     expect(threadCustomWithLastTurnStatus(custom, null)).toEqual({ isMutable: true });
+    expect(threadCustomWithLastTurnStatus(custom, 'paused', '2026-11-16T00:00:00.000Z')).toEqual({
+      isMutable: true,
+      lastTurnStatus: 'paused',
+      lastActivityAt: '2026-11-16T00:00:00.000Z',
+    });
     expect(threadCustomWithLastTurnStatus(undefined, 'error')).toEqual({ lastTurnStatus: 'error' });
   });
 
   it('normalizes non-record custom values', () => {
     expect(threadCustomWithLastTurnStatus(null, 'running')).toEqual({ lastTurnStatus: 'running' });
     expect(threadCustomWithLastTurnStatus(['nope'], 'paused')).toEqual({ lastTurnStatus: 'paused' });
+  });
+});
+
+describe('readThreadLastActivityAt', () => {
+  it('reads a valid poll stamp and ignores anything else', () => {
+    expect(readThreadLastActivityAt({ lastActivityAt: '2026-11-16T00:00:00.000Z' })?.toISOString()).toBe(
+      '2026-11-16T00:00:00.000Z',
+    );
+    expect(readThreadLastActivityAt({ lastActivityAt: 'nope' })).toBeUndefined();
+    expect(readThreadLastActivityAt({})).toBeUndefined();
+  });
+
+  it('treats a later stamp as newer and prefers it over the list payload', () => {
+    const older = new Date('2026-11-01T00:00:00.000Z');
+    const newer = new Date('2026-11-16T00:00:00.000Z');
+    expect(isNewerActivityAt('2026-11-16T00:00:00.000Z', older)).toBe(true);
+    expect(isNewerActivityAt('2026-11-01T00:00:00.000Z', newer)).toBe(false);
+    expect(isNewerActivityAt('nope', older)).toBe(false);
+    expect(laterActivityAt(older, newer)).toBe(newer);
+    expect(laterActivityAt(newer, undefined)).toBe(newer);
   });
 });
 
@@ -121,6 +168,25 @@ describe('threadListIndicesByRecency', () => {
     ).toEqual([1, 0]);
   });
 
+  it('moves a row above later-loaded chats when lastActivityAt is newer', () => {
+    const loadedLater = new Date('2026-08-06T12:00:00.000Z');
+    const loadedEarlier = new Date('2026-08-06T10:00:00.000Z');
+    expect(
+      threadListIndicesByRecency({
+        threadIds: ['first', 'fifth'],
+        threadItems: [
+          { id: 'first', remoteId: 'first', lastMessageAt: loadedLater },
+          {
+            id: 'fifth',
+            remoteId: 'fifth',
+            lastMessageAt: loadedEarlier,
+            custom: { lastActivityAt: '2026-08-06T13:00:00.000Z' },
+          },
+        ],
+      }),
+    ).toEqual([1, 0]);
+  });
+
   it('pins threads without lastMessageAt above dated history (empty New Chat)', () => {
     const older = new Date('2026-08-06T11:00:00.000Z');
     const newer = new Date('2026-08-06T12:00:00.000Z');
@@ -135,6 +201,16 @@ describe('threadListIndicesByRecency', () => {
         ],
       }),
     ).toEqual([2, 1, 0]);
+  });
+});
+
+describe('readThreadIsCreateAgent', () => {
+  it('reads builder intent from custom.metadata', () => {
+    expect(readThreadIsCreateAgent({ metadata: { 'tfg.is_create_agent': 'true' } })).toBe(true);
+    expect(readThreadIsCreateAgent({ metadata: { 'tfg.is_create_agent': 'false' } })).toBe(false);
+    expect(readThreadIsCreateAgent({ metadata: { is_create_agent: 'true' } })).toBe(true);
+    expect(readThreadIsCreateAgent({ isMutable: true })).toBe(false);
+    expect(readThreadIsCreateAgent(null)).toBe(false);
   });
 });
 
@@ -169,6 +245,42 @@ describe('canReuseMutableShell', () => {
         shellMutable: true,
         shellAgentName: 'writer',
         remoteId: 'sess-a',
+        pendingSessionId: 'sess-a',
+      }),
+    ).toBe(true);
+  });
+
+  it('blocks reuse when builder vs normal chat flags differ', () => {
+    expect(
+      canReuseMutableShell({
+        sessionMutable: true,
+        shellMutable: true,
+        sessionIsCreateAgent: true,
+        shellIsCreateAgent: false,
+        remoteId: 'sess-b',
+        pendingSessionId: 'sess-a',
+      }),
+    ).toBe(false);
+    expect(
+      canReuseMutableShell({
+        sessionMutable: true,
+        shellMutable: true,
+        sessionIsCreateAgent: false,
+        shellIsCreateAgent: true,
+        remoteId: 'sess-b',
+        pendingSessionId: 'sess-a',
+      }),
+    ).toBe(false);
+  });
+
+  it('allows reuse when both sides are builder chats', () => {
+    expect(
+      canReuseMutableShell({
+        sessionMutable: true,
+        shellMutable: true,
+        sessionIsCreateAgent: true,
+        shellIsCreateAgent: true,
+        remoteId: 'sess-b',
         pendingSessionId: 'sess-a',
       }),
     ).toBe(true);

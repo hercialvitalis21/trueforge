@@ -151,7 +151,8 @@ const JSON_RESULT_COLUMNS = new Set([
   'token',
   'auth_data',
   'created_by_subject',
-  'granted_by_subject',
+  'files_metadata',
+  'latest_file_metadata',
   'source',
   // sandbox_environment ↔ version join aliases
   'ver_manifest',
@@ -185,4 +186,9 @@ export function isUniqueViolation(err: unknown): boolean {
   }
   const code = err.code;
   return code === 'SQLITE_CONSTRAINT_UNIQUE' || code === 'SQLITE_CONSTRAINT_PRIMARYKEY';
+}
+
+/** Match better-sqlite3 foreign key errors; SQLite does not name the violated constraint. */
+export function isForeignKeyViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'code' in err && err.code === 'SQLITE_CONSTRAINT_FOREIGNKEY';
 }

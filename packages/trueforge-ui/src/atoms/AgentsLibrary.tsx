@@ -1,5 +1,7 @@
 'use client';
 
+import { useQuery } from '@tanstack/react-query';
+import type { ColumnDef } from '@tanstack/react-table';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { useTrackAnalytics } from '../analytics/AnalyticsProvider.js';
@@ -8,6 +10,8 @@ import { AnalyticsEvents } from '../analytics/events.js';
 import { useResourcePermissions } from '../hooks/useResourcePermissions.js';
 import { useSessionShareSearch } from '../hooks/useSessionShareSearch.js';
 import { Icon } from '../icons/Icon.js';
+import { useServerQueryClient } from '../server/queryClient.js';
+import { queryKeys } from '../server/queryKeys.js';
 import { isSchedulesChromeEnabled, isSessionsChromeEnabled } from '../server/serverChrome.js';
 import { useOptionalAgentSessionsServer, useOptionalScheduleServer } from '../server/ServerContext.js';
 import { libraryAgentId, useShellMode } from '../server/ShellModeContext.js';
@@ -15,15 +19,12 @@ import type { AgentLibraryEntry, AgentSpec, Schedule, Subject } from '../server/
 import { useSlot } from '../theme/SlotsProvider.js';
 import { readLibraryShareSearch, replaceLibraryShareSearch } from '../utils/libraryShareUrl.js';
 import { replaceScheduleShareSearch } from '../utils/scheduleShareUrl.js';
-import {
-  AgentLibrarySparklineCell,
-  AgentSessionsCell,
-  AgentSpendCell,
-  agentLibraryUsageLabels,
-} from './AgentLibraryUsage.js';
+import { AgentLibrarySparklineCell, AgentSpendCell, agentLibraryUsageLabels } from './AgentLibraryUsage.js';
 import { AgentOverflowMenu } from './AgentOverflowMenu.js';
 import { CreatedByCell } from './CreatedByCell.js';
+import { modelSelectionKey } from './draft/autoModel.js';
 import { EmptyScreen, EmptyScreenQueryHighlight } from './EmptyScreen.js';
+import { auiButtonClass } from './lib/buttonClasses.js';
 import { cn } from './lib/cn.js';
 import { isMobileNavDrawerOpen } from './lib/isMobileNavDrawerOpen.js';
 import { mountName } from './lib/mountName.js';
@@ -32,18 +33,11 @@ import { useIsMobile } from './lib/useIsMobile.js';
 import { useSearchAgentsList } from './lib/useSearchAgentsList.js';
 import { PageHeader } from './PageHeader.js';
 import { Button } from './primitives/Button.js';
+import { DataTable } from './primitives/DataTable.js';
 import SearchInput from './primitives/SearchInput.js';
+import { ShellLink } from './primitives/ShellLink.js';
 import { Skeleton } from './primitives/Skeleton.js';
-import {
-  DEFAULT_TABLE_PAGE_SIZE,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-  TableTokenPagination,
-} from './primitives/Table.js';
+import { DEFAULT_TABLE_PAGE_SIZE, TableCell, TableRow, TableTokenPagination } from './primitives/Table.js';
 import { Tooltip } from './primitives/Tooltip.js';
 
 /** API max page size for agents list. */
@@ -75,6 +69,8 @@ export type AgentLibraryRowProps = {
   onOpenSchedules?: () => void;
   onCreateSchedule?: () => void;
   onOpen?: () => void;
+  /** Agent id for the library detail deep link when `onOpen` is set. */
+  openAgentId?: string;
   onTry: () => void;
   onEdit: () => void;
   onManageSchedules?: () => void;
@@ -143,23 +139,37 @@ function AgentNameContent({
   description,
   createdBySubject,
   onOpen,
+  openAgentId,
 }: {
   name: string;
   description: string | null;
   createdBySubject?: Subject;
   onOpen?: () => void;
+  openAgentId?: string;
 }) {
+  // inline-* + max-w-full: tip anchors to the name text when short, still ellipsizes when long.
+  // Tip wraps the focusable control so keyboard focus still opens it.
+  const nameLabel = <span className="text-text-primary inline-block max-w-full truncate font-medium">{name}</span>;
   const nameNode =
     onOpen == null ? (
-      <span className="text-text-primary block truncate font-medium">{name}</span>
+      nameLabel
+    ) : openAgentId != null ? (
+      <ShellLink
+        place={{ type: 'libraryAgent', agentId: openAgentId }}
+        className="inline-flex min-w-0 max-w-full cursor-pointer text-left"
+        aria-label={`Open ${name}`}
+        onNavigate={onOpen}
+      >
+        <span className="text-text-primary min-w-0 truncate font-medium">{name}</span>
+      </ShellLink>
     ) : (
       <button
         type="button"
-        className="block max-w-full cursor-pointer text-left"
+        className="inline-flex min-w-0 max-w-full cursor-pointer text-left"
         aria-label={`Open ${name}`}
         onClick={onOpen}
       >
-        <span className="text-text-primary block truncate font-medium">{name}</span>
+        <span className="text-text-primary min-w-0 truncate font-medium">{name}</span>
       </button>
     );
 
@@ -169,8 +179,9 @@ function AgentNameContent({
     ) : (
       <Tooltip
         content={description}
+        side="bottom"
         className="max-w-sm whitespace-normal text-left"
-        triggerClassName="block min-w-0 w-full max-w-full"
+        triggerClassName="inline-flex min-w-0 max-w-full"
       >
         {nameNode}
       </Tooltip>
@@ -178,10 +189,20 @@ function AgentNameContent({
 
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      {titledName}
-      {createdBySubject != null ? <CreatedByCell subject={createdBySubject} /> : null}
+      <div className="min-w-0 w-full">{titledName}</div>
+      {createdBySubject != null ? (
+        <div className="min-w-0 w-full">
+          <CreatedByCell subject={createdBySubject} />
+        </div>
+      ) : null}
     </div>
   );
+}
+
+function agentDisplayDescription(agent: AgentLibraryEntry): string | null {
+  const storedDescription = agent.description?.trim() || null;
+  // Create falls back to name when description is missing; don't echo it under the title.
+  return storedDescription != null && storedDescription !== agent.name ? storedDescription : null;
 }
 
 function AgentConfigurationSummary({
@@ -214,7 +235,7 @@ function AgentConfigurationSummary({
     <div className={cn('flex min-w-0 flex-col gap-0.5', className)}>
       {modelLabel != null ? (
         <Tooltip content={modelTitle}>
-          <span className="truncate text-sm font-medium text-text-primary" aria-label={modelTitle}>
+          <span className="truncate text-sm text-text-primary" aria-label={modelTitle}>
             {modelLabel}
           </span>
         </Tooltip>
@@ -252,6 +273,87 @@ function AgentConfigurationSummary({
         </span>
       )}
     </div>
+  );
+}
+
+function AgentConfigurationCell({ agent }: { agent: AgentLibraryEntry }) {
+  const spec = agent.agentSpec;
+  const modelName = spec && modelSelectionKey(spec.model);
+  const skillNames = (spec?.skills ?? []).map(mountName).filter((name: string | null): name is string => name != null);
+  const mcpNames = (spec?.mcpServers ?? [])
+    .map(mountName)
+    .filter((name: string | null): name is string => name != null);
+  const modelLabel = modelName != null ? displayModelLabel(modelName) : null;
+  return (
+    <AgentConfigurationSummary
+      agentName={agent.name}
+      modelLabel={modelLabel}
+      modelTitle={modelName ?? ''}
+      skillNames={skillNames}
+      mcpNames={mcpNames}
+    />
+  );
+}
+
+function AgentTryButton({
+  agentName,
+  canUseAgent,
+  onTry,
+}: {
+  agentName: string;
+  canUseAgent: boolean;
+  onTry: () => void;
+}) {
+  const PermissionGuard = useSlot('PermissionGuard');
+  return (
+    <PermissionGuard allowed={canUseAgent}>
+      <ShellLink
+        place={{ type: 'agent', agentName }}
+        aria-label={`Chat with agent ${agentName}`}
+        className={auiButtonClass({ variant: 'secondary', size: 'large' })}
+        onNavigate={onTry}
+      >
+        <Icon name="message-square-more" className="size-3.5" />
+        Chat
+      </ShellLink>
+    </PermissionGuard>
+  );
+}
+
+function AgentOverflow({
+  agent,
+  canMutate,
+  canUseAgent,
+  canManageAgent,
+  canDeleteAgent,
+  canManageSchedules,
+  onEdit,
+  onManageSchedules,
+}: {
+  agent: AgentLibraryEntry;
+  canMutate: boolean;
+  canUseAgent: boolean;
+  canManageAgent: boolean;
+  canDeleteAgent: boolean;
+  canManageSchedules: boolean;
+  onEdit: () => void;
+  onManageSchedules?: () => void;
+}) {
+  const spec = agent.agentSpec;
+  const storedDescription = agent.description?.trim() || null;
+  return (
+    <AgentOverflowMenu
+      agentName={agent.name}
+      {...(storedDescription != null ? { description: storedDescription } : {})}
+      {...(spec != null ? { agentSpec: spec } : {})}
+      canMutate={canMutate}
+      canUse={canUseAgent}
+      canManage={canManageAgent}
+      canDelete={canDeleteAgent}
+      canManageSchedules={canManageSchedules}
+      onEdit={onEdit}
+      {...(onManageSchedules != null ? { onManageSchedules } : {})}
+    />
   );
 }
 
@@ -370,26 +472,16 @@ export function AgentLibraryRow({
   onOpenSchedules,
   onCreateSchedule,
   onOpen,
+  openAgentId,
   onTry,
   onEdit,
   onManageSchedules,
   variant = 'row',
 }: AgentLibraryRowProps) {
-  const PermissionGuard = useSlot('PermissionGuard');
   const SlottedUsageCells = useSlot('AgentLibraryUsageCells');
-  const spec = agent.agentSpec;
-  const modelName = spec?.model.name;
-  const skillNames = (spec?.skills ?? []).map(mountName).filter((name: string | null): name is string => name != null);
-  const mcpNames = (spec?.mcpServers ?? [])
-    .map(mountName)
-    .filter((name: string | null): name is string => name != null);
-  const modelLabel = modelName != null ? displayModelLabel(modelName) : null;
-  const modelTitle = modelName ?? '';
-  const hasNoSchedules = scheduleSummary != null && scheduleSummary.count === 0;
-  const storedDescription = agent.description?.trim() || null;
-  // Create falls back to name when description is missing; don't echo it under the title.
-  const description = storedDescription != null && storedDescription !== agent.name ? storedDescription : null;
+  const description = agentDisplayDescription(agent);
   const usageLoading = showMetricsColumns && usage == null;
+  const hasNoSchedules = scheduleSummary != null && scheduleSummary.count === 0;
   const usageCells = (
     <SlottedUsageCells
       loading={usageLoading}
@@ -400,38 +492,21 @@ export function AgentLibraryRow({
   );
 
   const overflowMenu = (
-    <AgentOverflowMenu
-      agentName={agent.name}
-      {...(storedDescription != null ? { description: storedDescription } : {})}
-      {...(spec != null ? { agentSpec: spec } : {})}
+    <AgentOverflow
+      agent={agent}
       canMutate={canMutate}
-      canUse={canUseAgent}
-      canManage={canManageAgent}
-      canDelete={canDeleteAgent}
+      canUseAgent={canUseAgent}
+      canManageAgent={canManageAgent}
+      canDeleteAgent={canDeleteAgent}
       canManageSchedules={canManageSchedules}
       onEdit={onEdit}
       {...(onManageSchedules != null ? { onManageSchedules } : {})}
     />
   );
 
-  const tryButton = (
-    <PermissionGuard allowed={canUseAgent}>
-      <Button.Secondary type="button" aria-label={`Try agent ${agent.name}`} size="large" onClick={onTry}>
-        <Icon name="play" className="size-3.5" />
-        Try
-      </Button.Secondary>
-    </PermissionGuard>
-  );
+  const tryButton = <AgentTryButton agentName={agent.name} canUseAgent={canUseAgent} onTry={onTry} />;
 
-  const configurationSummary = (
-    <AgentConfigurationSummary
-      agentName={agent.name}
-      modelLabel={modelLabel}
-      modelTitle={modelTitle}
-      skillNames={skillNames}
-      mcpNames={mcpNames}
-    />
-  );
+  const configurationSummary = <AgentConfigurationCell agent={agent} />;
 
   const nameContent = (
     <AgentNameContent
@@ -439,6 +514,7 @@ export function AgentLibraryRow({
       description={description}
       {...(agent.createdBySubject != null ? { createdBySubject: agent.createdBySubject } : {})}
       {...(onOpen != null ? { onOpen } : {})}
+      {...(openAgentId != null ? { openAgentId } : {})}
     />
   );
 
@@ -470,11 +546,11 @@ export function AgentLibraryRow({
 
   return (
     <TableRow className={hasNoSchedules ? 'group' : undefined}>
-      {/* Fixed width so truncate works; 24rem = 1.5× the prior min-w-64 name column. */}
-      <TableCell className="w-72 max-w-72">{nameContent}</TableCell>
-      <TableCell>{configurationSummary}</TableCell>
+      {/* Widths come from DataTable `<colgroup>`; min-w-0 keeps truncate working while resizing. */}
+      <TableCell className="min-w-0 overflow-hidden">{nameContent}</TableCell>
+      <TableCell className="min-w-0 overflow-hidden">{configurationSummary}</TableCell>
       {scheduleSummary !== undefined ? (
-        <TableCell>
+        <TableCell className="min-w-0 overflow-hidden">
           <AgentSchedulesContent
             scheduleSummary={scheduleSummary}
             agentName={agent.name}
@@ -486,19 +562,16 @@ export function AgentLibraryRow({
       ) : null}
       {showMetricsColumns ? (
         <>
-          <TableCell>
-            <AgentSessionsCell usage={usage} loading={usageLoading} agentName={agent.name} />
-          </TableCell>
-          <TableCell>
+          <TableCell className="min-w-0 overflow-hidden">
             <AgentSpendCell usage={usage} loading={usageLoading} agentName={agent.name} />
           </TableCell>
-          <TableCell className="w-28">
+          <TableCell className="min-w-0 overflow-hidden">
             <AgentLibrarySparklineCell points={usage?.dailyPoints} loading={usageLoading} agentName={agent.name} />
           </TableCell>
         </>
       ) : null}
-      <TableCell className="w-px">
-        <div className="flex items-center justify-end gap-3">
+      <TableCell className="min-w-0 overflow-hidden">
+        <div className="flex items-center justify-end gap-1">
           {tryButton}
           {overflowMenu}
         </div>
@@ -558,7 +631,7 @@ export function AgentsLibrary({ onSelectAgent, headerStart }: AgentsLibraryProps
   const SlottedAgentLibraryRow = useSlot('AgentLibraryRow');
   const track = useTrackAnalytics();
   const [query, setQuery] = useState(() => readLibraryShareSearch(window.location.search).agentName ?? '');
-  const [scheduleByAgent, setScheduleByAgent] = useState<Map<string, AgentScheduleSummary> | null>(null);
+  const queryClient = useServerQueryClient();
   const skipNextLibraryShareSyncRef = useRef(false);
   const open = shell.libraryOpen;
 
@@ -567,6 +640,13 @@ export function AgentsLibrary({ onSelectAgent, headerStart }: AgentsLibraryProps
   const showSchedulesColumn = isSchedulesChromeEnabled({ schedules: scheduleServer });
   const canOpenAgentDetails = isSessionsChromeEnabled({ sessions: sessionsServer });
   const canOpenAgentSchedules = showSchedulesColumn && canOpenAgentDetails;
+  // Empty registry CTA — only when not filtering and composer can open New Agent.
+  const buildNowAction =
+    canMutate && query.trim() === '' ? (
+      <Button.Primary type="button" onClick={() => shell.openAgentBuilder()}>
+        Build Now
+      </Button.Primary>
+    ) : null;
 
   useEffect(() => {
     if (!open) {
@@ -612,7 +692,6 @@ export function AgentsLibrary({ onSelectAgent, headerStart }: AgentsLibraryProps
     useSearchAgentsList({
       enabled: open,
       query,
-      refreshKey: agentsListEpoch,
       mode: 'paged',
       limit: DEFAULT_TABLE_PAGE_SIZE,
     });
@@ -628,25 +707,28 @@ export function AgentsLibrary({ onSelectAgent, headerStart }: AgentsLibraryProps
     refreshKey: agentsListEpoch,
   });
 
+  const scheduleAgentIds = agents.map(libraryAgentId);
+  const scheduleSummaryQuery = useQuery(
+    {
+      queryKey: queryKeys.schedules.forAgents(scheduleAgentIds),
+      queryFn: () =>
+        scheduleServer == null
+          ? Promise.reject(new Error('Schedules server is not configured.'))
+          : listAllSchedulesForAgents({ listSchedules: scheduleServer.listSchedules, agentIds: scheduleAgentIds }),
+      enabled: open && scheduleServer != null && scheduleAgentIds.length > 0,
+      select: summarizeSchedulesByAgent,
+    },
+    queryClient,
+  );
+  const scheduleByAgent = open && scheduleAgentIds.length > 0 ? (scheduleSummaryQuery.data ?? null) : null;
+
+  // Agent saves/deletes can add or drop schedules, so refresh the summary with the agents list.
+  const seenAgentsListEpochRef = useRef(agentsListEpoch);
   useEffect(() => {
-    if (!open || scheduleServer == null || agents.length === 0) {
-      setScheduleByAgent(null);
-      return;
-    }
-    let cancelled = false;
-    setScheduleByAgent(null);
-    const agentIds = agents.map(libraryAgentId);
-    void listAllSchedulesForAgents({ listSchedules: scheduleServer.listSchedules, agentIds })
-      .then(rows => {
-        if (!cancelled) setScheduleByAgent(summarizeSchedulesByAgent(rows));
-      })
-      .catch(() => {
-        if (!cancelled) setScheduleByAgent(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [agents, open, scheduleServer, agentsListEpoch]);
+    if (seenAgentsListEpochRef.current === agentsListEpoch) return;
+    seenAgentsListEpochRef.current = agentsListEpoch;
+    void queryClient.invalidateQueries({ queryKey: queryKeys.schedules.all() });
+  }, [agentsListEpoch, queryClient]);
 
   const openSchedulesForAgent = ({ agentId, isNew }: { agentId: string; isNew?: boolean }) => {
     track(AnalyticsEvents.Library.AGENT_SCHEDULES_OPENED, { agent_id: agentId });
@@ -663,6 +745,7 @@ export function AgentsLibrary({ onSelectAgent, headerStart }: AgentsLibraryProps
       sessionId: null,
       view: null,
       timeRange: null,
+      createdByMe: null,
     });
     shell.openLibraryAgent(agentId);
   };
@@ -690,17 +773,86 @@ export function AgentsLibrary({ onSelectAgent, headerStart }: AgentsLibraryProps
     });
   };
 
+  const scheduleSummaryFor = (agent: AgentLibraryEntry): AgentScheduleSummary | null | undefined => {
+    const id = libraryAgentId(agent);
+    return showSchedulesColumn
+      ? (scheduleByAgent?.get(id) ??
+          scheduleByAgent?.get(agent.name) ??
+          (scheduleByAgent == null ? null : { count: 0, pausedCount: 0, activeNames: [], pausedNames: [] }))
+      : undefined;
+  };
+
+  const openAgentDetails = (agent: AgentLibraryEntry) => {
+    const agentId = agent.agentId;
+    if (agentId == null) return;
+    track(AnalyticsEvents.Library.AGENT_DETAILS_OPENED, {
+      agent_id: agentId,
+      agent_name: agent.name,
+    });
+    updateShareSearch({
+      agentId,
+      tab: 'overview',
+      sessionId: null,
+      view: null,
+      timeRange: null,
+      createdByMe: null,
+    });
+    shell.openLibraryAgent(agentId);
+  };
+
   if (!open) return null;
+
+  // Headers + sort; body cells come from SlottedAgentLibraryRow via renderRow.
+  // Column widths come from DataTable defaults / user resize — no per-column size literals.
+  const columns: ColumnDef<AgentLibraryEntry>[] = [
+    {
+      accessorKey: 'name',
+      header: 'Agent',
+      sortingFn: 'alphanumeric',
+      sortDescFirst: false,
+    },
+    {
+      id: 'configuration',
+      header: 'Configuration',
+      enableSorting: false,
+    },
+    ...(showSchedulesColumn
+      ? [
+          {
+            id: 'schedules',
+            header: 'Schedules',
+            enableSorting: false,
+          } satisfies ColumnDef<AgentLibraryEntry>,
+        ]
+      : []),
+    ...(showMetricsColumns
+      ? [
+          {
+            id: 'spend',
+            header: agentLibraryUsageLabels.spend,
+            enableSorting: false,
+          } satisfies ColumnDef<AgentLibraryEntry>,
+          {
+            id: 'sessionsSparkline',
+            header: agentLibraryUsageLabels.sessionsSparkline,
+            enableSorting: false,
+            meta: { headerClassName: 'whitespace-nowrap' },
+          } satisfies ColumnDef<AgentLibraryEntry>,
+        ]
+      : []),
+    {
+      id: 'actions',
+      header: () => <span className="sr-only">Actions</span>,
+      enableSorting: false,
+      enableResizing: false,
+    },
+  ];
 
   const renderAgent = (agent: AgentLibraryEntry, variant: 'row' | 'card') => {
     const agentSpec = agent.agentSpec;
     const agentId = agent.agentId;
     const id = libraryAgentId(agent);
-    const summary = showSchedulesColumn
-      ? (scheduleByAgent?.get(id) ??
-        scheduleByAgent?.get(agent.name) ??
-        (scheduleByAgent == null ? null : { count: 0, pausedCount: 0, activeNames: [], pausedNames: [] }))
-      : undefined;
+    const summary = scheduleSummaryFor(agent);
     const usage = usageByAgentId.get(id);
     return (
       <SlottedAgentLibraryRow
@@ -724,20 +876,8 @@ export function AgentsLibrary({ onSelectAgent, headerStart }: AgentsLibraryProps
           : {})}
         {...(canOpenAgentDetails && agentId != null
           ? {
-              onOpen: () => {
-                track(AnalyticsEvents.Library.AGENT_DETAILS_OPENED, {
-                  agent_id: agentId,
-                  agent_name: agent.name,
-                });
-                updateShareSearch({
-                  agentId,
-                  tab: 'overview',
-                  sessionId: null,
-                  view: null,
-                  timeRange: null,
-                });
-                shell.openLibraryAgent(agentId);
-              },
+              openAgentId: agentId,
+              onOpen: () => openAgentDetails(agent),
             }
           : {})}
         onTry={() => {
@@ -764,9 +904,9 @@ export function AgentsLibrary({ onSelectAgent, headerStart }: AgentsLibraryProps
   );
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col bg-primary-bg">
+    <div className="flex h-full min-h-0 w-full flex-col bg-card-bg">
       <PageHeader
-        title="Agents"
+        title="Agents Registry"
         start={headerStart}
         end={
           <div className="w-56 shrink-0">
@@ -780,14 +920,14 @@ export function AgentsLibrary({ onSelectAgent, headerStart }: AgentsLibraryProps
         }
       />
 
-      <div className="bg-secondary-bg/40 flex min-h-0 flex-1 flex-col">
-        {/* Not flex-col: overflow-hidden table chrome would clip instead of letting this scroll. */}
-        <div
-          className={cn('min-h-0 flex-1 overflow-y-auto p-4', error ? 'flex flex-col' : undefined)}
-          aria-label="Agents"
-        >
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className={cn('min-h-0 flex-1 overflow-auto', error ? 'flex flex-col' : undefined)} aria-label="Agents">
           {isInitialLoading ? (
-            <div className="flex flex-col gap-2 p-1" role="status" aria-label="Loading agents">
+            <div
+              className={cn('flex flex-col gap-2 py-1', isMobile && 'px-4')}
+              role="status"
+              aria-label="Loading agents"
+            >
               {Array.from({ length: 6 }, (_, i) => (
                 <Skeleton key={i} className={cn('w-full rounded-md', isMobile ? 'h-32' : 'h-14')} />
               ))}
@@ -796,7 +936,7 @@ export function AgentsLibrary({ onSelectAgent, headerStart }: AgentsLibraryProps
             <div role="alert" className="flex flex-1 flex-col items-center justify-center">
               <EmptyScreen title="Couldn't load agents" description={error} className="h-auto min-h-0 flex-none py-0" />
             </div>
-          ) : agents.length === 0 && !hasPageNav ? (
+          ) : agents.length === 0 ? (
             <EmptyScreen
               title="No Agents Found"
               description={
@@ -808,68 +948,26 @@ export function AgentsLibrary({ onSelectAgent, headerStart }: AgentsLibraryProps
                   'Build one in a chat, then save it as an agent.'
                 )
               }
+              className="flex-1"
+              {...(buildNowAction != null ? { action: buildNowAction } : {})}
             />
-          ) : agents.length === 0 ? (
-            <div className="flex min-h-full flex-col">
-              <EmptyScreen
-                title="No Agents Found"
-                description={
-                  query.trim() ? (
-                    <>
-                      No search results found for <EmptyScreenQueryHighlight>{query.trim()}</EmptyScreenQueryHighlight>
-                    </>
-                  ) : (
-                    'Build one in a chat, then save it as an agent.'
-                  )
-                }
-                className="flex-1"
-              />
-              <div className="overflow-hidden rounded-lg border border-border">
-                <TableTokenPagination
-                  pageSize={pageSize}
-                  rowCount={0}
-                  canPrev={canPrev}
-                  canNext={canNext}
-                  onPrev={goPrev}
-                  onNext={goNext}
-                  pageSizeOptions={AGENTS_PAGE_SIZE_OPTIONS}
-                  onPageSizeChange={setPageSize}
-                />
-              </div>
-            </div>
           ) : isMobile ? (
-            <div className="flex flex-col gap-3">
-              <ul aria-label="Agents" className="flex flex-col gap-3">
-                {agents.map(agent => renderAgent(agent, 'card'))}
-              </ul>
-              <div className="overflow-hidden rounded-lg border border-border">{pagination}</div>
-            </div>
+            <ul aria-label="Agents" className="flex flex-col gap-3 px-4 py-4">
+              {agents.map(agent => renderAgent(agent, 'card'))}
+            </ul>
           ) : (
-            <div className="overflow-hidden rounded-lg border border-border">
-              <Table>
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead className="w-72 min-w-72">Agent</TableHead>
-                    <TableHead>Configuration</TableHead>
-                    {showSchedulesColumn ? <TableHead className="w-[14rem]">Schedules</TableHead> : null}
-                    {showMetricsColumns ? (
-                      <>
-                        <TableHead>{agentLibraryUsageLabels.sessions}</TableHead>
-                        <TableHead>{agentLibraryUsageLabels.spend}</TableHead>
-                        <TableHead className="w-28">{agentLibraryUsageLabels.daily}</TableHead>
-                      </>
-                    ) : null}
-                    <TableHead className="w-px">
-                      <span className="sr-only">Actions</span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>{agents.map(agent => renderAgent(agent, 'row'))}</TableBody>
-              </Table>
-              {pagination}
-            </div>
+            <DataTable
+              columns={columns}
+              data={agents}
+              getRowId={agent => libraryAgentId(agent)}
+              renderRow={agent => renderAgent(agent, 'row')}
+              className="bg-card-bg"
+            />
           )}
         </div>
+        {!isInitialLoading && !error && (agents.length > 0 || hasPageNav) ? (
+          <div className="shrink-0 border-t border-border">{pagination}</div>
+        ) : null}
       </div>
     </div>
   );

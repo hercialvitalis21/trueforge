@@ -151,6 +151,31 @@
         ],
         "type": "object"
       },
+      "AgentListPermissionsData": {
+        "properties": {
+          "permissions": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ResourcePermission"
+              },
+              "type": "array"
+            },
+            "description": "Granted actions keyed by resource id.",
+            "type": "object"
+          },
+          "type": {
+            "enum": [
+              "agent"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "permissions"
+        ],
+        "type": "object"
+      },
       "AgentParent": {
         "properties": {
           "thread_id": {
@@ -193,7 +218,7 @@
             "type": "array"
           },
           "model": {
-            "$ref": "#/components/schemas/Model"
+            "$ref": "#/components/schemas/ModelDefinition"
           },
           "response_format": {
             "$ref": "#/components/schemas/ResponseFormat"
@@ -331,6 +356,201 @@
         ],
         "type": "object"
       },
+      "Artifact": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by_subject": {
+            "$ref": "#/components/schemas/Subject"
+          },
+          "files_metadata": {
+            "$ref": "#/components/schemas/ArtifactFilesMetadata"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_by_subject",
+          "files_metadata",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ArtifactContent": {
+        "properties": {
+          "artifact_id": {
+            "description": "Id of the attached artifact.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "description": "Stored artifact name, set by the server when the turn is created.",
+            "type": "string"
+          },
+          "type": {
+            "description": "Artifact content part.",
+            "enum": [
+              "artifact"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "name",
+          "artifact_id"
+        ],
+        "type": "object"
+      },
+      "ArtifactFile": {
+        "additionalProperties": false,
+        "properties": {
+          "is_dir": {
+            "type": "boolean"
+          },
+          "last_modified": {
+            "description": "Last modification time; null for directories.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Path relative to the artifact files; directories end with `/`.",
+            "type": "string"
+          },
+          "s3_url": {
+            "description": "Short-lived download URL; null for directories.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size_bytes": {
+            "description": "Size in bytes; null for directories.",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "is_dir",
+          "s3_url",
+          "size_bytes",
+          "last_modified"
+        ],
+        "type": "object"
+      },
+      "ArtifactFilesMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "entry_point": {
+            "description": "File to render first, relative to the artifact files.",
+            "type": "string"
+          },
+          "is_dir": {
+            "description": "True when the artifact is a directory rather than a single file.",
+            "type": "boolean"
+          },
+          "size_bytes": {
+            "description": "Total size in bytes of the artifact's files.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "is_dir",
+          "size_bytes",
+          "entry_point"
+        ],
+        "type": "object"
+      },
+      "ArtifactListPermissionsData": {
+        "properties": {
+          "permissions": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ArtifactResourcePermission"
+              },
+              "type": "array"
+            },
+            "description": "Granted actions keyed by resource id.",
+            "type": "object"
+          },
+          "type": {
+            "enum": [
+              "artifact"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "permissions"
+        ],
+        "type": "object"
+      },
+      "ArtifactResourcePermission": {
+        "description": "Granted action on an artifact.",
+        "enum": [
+          "READ",
+          "WRITE",
+          "MANAGE"
+        ],
+        "type": "string"
+      },
+      "ArtifactsCapability": {
+        "properties": {
+          "reason": {
+            "description": "Present when status is disabled. Explains why.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Whether Artifacts are available. `enabled`: the feature flag is on and a sandbox is available. `disabled`: the feature flag is on but Artifacts cannot run here (for example, no sandbox), see `reason`. `not_supported`: not available here (feature flag off or unset).",
+            "enum": [
+              "not_supported",
+              "disabled",
+              "enabled"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "ArtifactsConfig": {
+        "default": {
+          "enabled": false
+        },
+        "properties": {
+          "enabled": {
+            "default": false,
+            "description": "Allow the agent to push, pull and list artifacts. Requires the sandbox. Default: false.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "AskUserQuestionsConfig": {
         "default": {
           "enabled": true
@@ -343,6 +563,138 @@
           }
         },
         "type": "object"
+      },
+      "AttachArtifactContent": {
+        "properties": {
+          "artifact_id": {
+            "description": "Id of the artifact to attach.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": {
+            "description": "Artifact content part.",
+            "enum": [
+              "artifact"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "artifact_id"
+        ],
+        "type": "object"
+      },
+      "AutoCapability": {
+        "properties": {
+          "reason": {
+            "description": "Present when status is disabled. Explains why.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Whether Auto can be selected. `enabled`: it can be used. `disabled`: it is turned off, see `reason`. `not_supported`: it is not available here.",
+            "enum": [
+              "not_supported",
+              "disabled",
+              "enabled"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "AutoModel": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_models": {
+            "description": "Full names (account/model) of 3 to 10 models the router may choose from.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "type": {
+            "description": "Route each turn to the cheapest candidate model that suits the task.",
+            "enum": [
+              "auto"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "candidate_models"
+        ],
+        "type": "object"
+      },
+      "AutoModelRoutingConfiguration": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_models": {
+            "description": "Full names (account/model) of 3 to 10 models auto routing may pick from. Empty until models are chosen.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "enabled": {
+            "description": "Whether this tenant may use auto model routing, which picks a model for each turn and each subagent.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "candidate_models"
+        ],
+        "type": "object"
+      },
+      "AutoModelRoutingConfigurationPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_models": {
+            "description": "Full names (account/model) of 3 to 10 models auto routing may pick from.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "enabled": {
+            "description": "Whether this tenant may use auto model routing, which picks a model for each turn and each subagent.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "AutoRouting": {
+        "description": "Whether the model supports Auto routing and, if so, how.",
+        "discriminator": {
+          "mapping": {},
+          "propertyName": "supported"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SupportedAutoRouting"
+          },
+          {
+            "$ref": "#/components/schemas/UnsupportedAutoRouting"
+          }
+        ]
+      },
+      "AutoRoutingCategory": {
+        "description": "A routing category a model can serve.",
+        "enum": [
+          "basic",
+          "standard",
+          "advanced",
+          "frontier"
+        ],
+        "type": "string"
       },
       "AvailableMCPServer": {
         "additionalProperties": false,
@@ -372,6 +724,14 @@
       "AvailableModel": {
         "additionalProperties": false,
         "properties": {
+          "canonical_model": {
+            "description": "Provider-neutral model id; null when unknown.",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "model_id": {
             "description": "Upstream, provider-specific identifier sent to the provider API.",
             "type": "string"
@@ -381,7 +741,7 @@
             "type": "string"
           },
           "properties": {
-            "$ref": "#/components/schemas/ModelProperties"
+            "$ref": "#/components/schemas/ResolvedModelProperties"
           },
           "provider": {
             "$ref": "#/components/schemas/AvailableModelProvider"
@@ -396,6 +756,7 @@
           "name",
           "model_id",
           "provider",
+          "canonical_model",
           "properties"
         ],
         "type": "object"
@@ -479,6 +840,12 @@
       },
       "CapabilitiesData": {
         "properties": {
+          "artifacts": {
+            "$ref": "#/components/schemas/ArtifactsCapability"
+          },
+          "auto_model_routing": {
+            "$ref": "#/components/schemas/AutoCapability"
+          },
           "memory": {
             "$ref": "#/components/schemas/MemoryCapability"
           },
@@ -503,7 +870,24 @@
           "skill",
           "settings",
           "web_search",
+          "auto_model_routing",
+          "artifacts",
           "session_sharing"
+        ],
+        "type": "object"
+      },
+      "CatalogCustomDecisionModelProvider": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "custom"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
         ],
         "type": "object"
       },
@@ -529,6 +913,30 @@
           "supported_reasoning_efforts"
         ],
         "type": "object"
+      },
+      "CatalogDecisionModel": {
+        "additionalProperties": false,
+        "properties": {
+          "model_id": {
+            "description": "Upstream model identifier sent to the Decisions API.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_id"
+        ],
+        "type": "object"
+      },
+      "CatalogDecisionModelProvider": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/CatalogWellKnownDecisionModelProvider"
+          },
+          {
+            "$ref": "#/components/schemas/CatalogCustomDecisionModelProvider"
+          }
+        ]
       },
       "CatalogMCPServer": {
         "additionalProperties": false,
@@ -591,6 +999,11 @@
       "CatalogModel": {
         "additionalProperties": false,
         "properties": {
+          "canonical_model": {
+            "description": "Provider-neutral model id, e.g. \"openai/gpt-5-4-mini\".",
+            "minLength": 1,
+            "type": "string"
+          },
           "model_id": {
             "description": "Upstream, provider-specific identifier sent to the provider API.",
             "minLength": 1,
@@ -724,6 +1137,37 @@
         ],
         "type": "object"
       },
+      "CatalogWellKnownDecisionModelProvider": {
+        "additionalProperties": false,
+        "properties": {
+          "logo": {
+            "description": "URL of the provider logo asset.",
+            "format": "uri",
+            "type": "string"
+          },
+          "models": {
+            "description": "Preset decision models.",
+            "items": {
+              "$ref": "#/components/schemas/CatalogDecisionModel"
+            },
+            "type": "array"
+          },
+          "type": {
+            "$ref": "#/components/schemas/CatalogWellKnownDecisionModelType"
+          }
+        },
+        "required": [
+          "type",
+          "models"
+        ],
+        "type": "object"
+      },
+      "CatalogWellKnownDecisionModelType": {
+        "enum": [
+          "openai"
+        ],
+        "type": "string"
+      },
       "CatalogWellKnownModelProvider": {
         "additionalProperties": false,
         "properties": {
@@ -759,6 +1203,103 @@
           "moonshot",
           "alibaba",
           "together"
+        ],
+        "type": "string"
+      },
+      "Channel": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_name": {
+            "$ref": "#/components/schemas/ResourceName"
+          },
+          "created_at": {
+            "description": "ISO-8601 create time.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by_subject": {
+            "$ref": "#/components/schemas/Subject"
+          },
+          "id": {
+            "type": "string"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/ChannelManifest"
+          },
+          "updated_at": {
+            "description": "ISO-8601 last update time.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "agent_name",
+          "manifest",
+          "created_by_subject",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ChannelManifest": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "app_id": {
+                "description": "Slack app id (`api_app_id`). A Slack app can back one channel.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "bot_token": {
+                "description": "Slack bot token (xoxb-…). Responses are redacted; on PUT, a real value sets/rotates and a redacted value keeps the stored secret.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "continues_conversation": {
+                "default": true,
+                "description": "After the agent is mentioned in a thread, keep listening to that thread and reply without being mentioned again when a message is meant for it.",
+                "type": "boolean"
+              },
+              "signing_secret": {
+                "description": "Slack signing secret. Responses are redacted; on PUT, a real value sets/rotates and a redacted value keeps the stored secret.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/ChannelStatus"
+              },
+              "team_id": {
+                "description": "Slack workspace id (`T…`) the app is installed in.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "description": "Channel type.",
+                "enum": [
+                  "slack"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "app_id",
+              "team_id",
+              "signing_secret",
+              "bot_token"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ChannelStatus": {
+        "default": "active",
+        "description": "`paused` switches the channel off: inbound events are acknowledged and ignored.",
+        "enum": [
+          "active",
+          "paused"
         ],
         "type": "string"
       },
@@ -990,8 +1531,14 @@
       "ConfigurationManifest": {
         "additionalProperties": false,
         "properties": {
+          "auto_model_routing": {
+            "$ref": "#/components/schemas/AutoModelRoutingConfiguration"
+          },
           "memory": {
             "$ref": "#/components/schemas/MemoryConfiguration"
+          },
+          "models": {
+            "$ref": "#/components/schemas/ModelsConfiguration"
           },
           "web_search": {
             "$ref": "#/components/schemas/WebSearchConfiguration"
@@ -999,20 +1546,49 @@
         },
         "required": [
           "web_search",
-          "memory"
+          "memory",
+          "auto_model_routing",
+          "models"
         ],
         "type": "object"
       },
       "ConfigurationManifestPatch": {
         "additionalProperties": false,
         "properties": {
+          "auto_model_routing": {
+            "$ref": "#/components/schemas/AutoModelRoutingConfigurationPatch"
+          },
           "memory": {
             "$ref": "#/components/schemas/MemoryConfiguration"
+          },
+          "models": {
+            "$ref": "#/components/schemas/ModelsConfiguration"
           },
           "web_search": {
             "$ref": "#/components/schemas/WebSearchConfiguration"
           }
         },
+        "type": "object"
+      },
+      "ConfiguredDecisionModel": {
+        "additionalProperties": false,
+        "properties": {
+          "is_default": {
+            "description": "If true, Auto routes with this decision model. At most one per tenant.",
+            "type": "boolean"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/DecisionModelManifest"
+          },
+          "name": {
+            "$ref": "#/components/schemas/ResourceName"
+          }
+        },
+        "required": [
+          "name",
+          "is_default",
+          "manifest"
+        ],
         "type": "object"
       },
       "ConfiguredMCPServer": {
@@ -1054,6 +1630,11 @@
       "ConfiguredModel": {
         "additionalProperties": false,
         "properties": {
+          "canonical_model": {
+            "description": "Provider-neutral model id, e.g. \"openai/gpt-5-4-mini\".",
+            "minLength": 1,
+            "type": "string"
+          },
           "model_id": {
             "description": "Upstream, provider-specific identifier sent to the provider API.",
             "minLength": 1,
@@ -1171,6 +1752,34 @@
         "required": [
           "name",
           "description",
+          "manifest"
+        ],
+        "type": "object"
+      },
+      "CreateChannelRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_name": {
+            "$ref": "#/components/schemas/ResourceName"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/ChannelManifest"
+          }
+        },
+        "required": [
+          "agent_name",
+          "manifest"
+        ],
+        "type": "object"
+      },
+      "CreateDecisionModelRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "manifest": {
+            "$ref": "#/components/schemas/DecisionModelManifest"
+          }
+        },
+        "required": [
           "manifest"
         ],
         "type": "object"
@@ -1331,30 +1940,53 @@
           "input": {
             "description": "User messages for this turn. At least one is required.",
             "items": {
-              "allOf": [
-                {
-                  "$ref": "#/components/schemas/UserMessage"
-                },
-                {
-                  "properties": {
-                    "content": {
-                      "anyOf": [
-                        {
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        {
-                          "items": {
-                            "$ref": "#/components/schemas/UserMessageContentItem"
+              "properties": {
+                "content": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "discriminator": {
+                          "mapping": {
+                            "artifact": "#/components/schemas/AttachArtifactContent",
+                            "file": "#/components/schemas/FileContent",
+                            "text": "#/components/schemas/TextContent"
                           },
-                          "type": "array"
-                        }
-                      ]
+                          "propertyName": "type"
+                        },
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/TextContent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/FileContent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/AttachArtifactContent"
+                          }
+                        ]
+                      },
+                      "type": "array"
                     }
-                  },
-                  "type": "object"
+                  ],
+                  "description": "Plain string or structured text, file, or artifact content parts."
+                },
+                "type": {
+                  "description": "User message input item.",
+                  "enum": [
+                    "user.message"
+                  ],
+                  "type": "string"
                 }
-              ]
+              },
+              "required": [
+                "type",
+                "content"
+              ],
+              "type": "object"
             },
             "minItems": 1,
             "type": "array"
@@ -1377,6 +2009,48 @@
         "description": "Standard 5-field cron expression, evaluated in `timezone`.",
         "pattern": "^[\\d*,\\-/]+(?:\\s+[\\d*,\\-/]+){4}$",
         "type": "string"
+      },
+      "CustomDecisionModel": {
+        "additionalProperties": false,
+        "properties": {
+          "auth": {
+            "$ref": "#/components/schemas/DecisionModelAuth"
+          },
+          "base_url": {
+            "description": "Base URL of an OpenAI-compatible Decisions API endpoint.",
+            "format": "uri",
+            "type": "string"
+          },
+          "model_id": {
+            "description": "Upstream model identifier sent to the Decisions API.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ResourceName"
+              },
+              {
+                "description": "Unique within the tenant."
+              }
+            ]
+          },
+          "type": {
+            "enum": [
+              "custom"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "model_id",
+          "auth",
+          "type",
+          "base_url"
+        ],
+        "type": "object"
       },
       "CustomModelProvider": {
         "additionalProperties": false,
@@ -1430,7 +2104,107 @@
         ],
         "type": "object"
       },
+      "DecisionModelAuth": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "description": "Decision model API key. Responses are redacted; on PUT, a real value sets/rotates and a redacted value keeps the stored key.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "api_key"
+        ],
+        "type": "object"
+      },
+      "DecisionModelChoice": {
+        "description": "The option a decision model picked.",
+        "properties": {
+          "choice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "description": "The option the model picked."
+          },
+          "confidence": {
+            "description": "How sure the model is.",
+            "type": "number"
+          },
+          "probabilities": {
+            "description": "Likelihood of each offered option.",
+            "items": {
+              "$ref": "#/components/schemas/DecisionModelChoiceProbability"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "choice",
+          "confidence",
+          "probabilities"
+        ],
+        "type": "object"
+      },
+      "DecisionModelChoiceProbability": {
+        "properties": {
+          "probability": {
+            "description": "Likelihood of this option.",
+            "type": "number"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "description": "An offered option."
+          }
+        },
+        "required": [
+          "value",
+          "probability"
+        ],
+        "type": "object"
+      },
+      "DecisionModelManifest": {
+        "discriminator": {
+          "mapping": {
+            "custom": "#/components/schemas/CustomDecisionModel",
+            "openai": "#/components/schemas/OpenAIDecisionModel"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/OpenAIDecisionModel"
+          },
+          {
+            "$ref": "#/components/schemas/CustomDecisionModel"
+          }
+        ]
+      },
       "DeleteAgentResponse": {
+        "properties": {},
+        "type": "object"
+      },
+      "DeleteArtifactResponse": {
+        "properties": {},
+        "type": "object"
+      },
+      "DeleteChannelResponse": {
+        "properties": {},
+        "type": "object"
+      },
+      "DeleteDecisionModelResponse": {
         "properties": {},
         "type": "object"
       },
@@ -1571,6 +2345,31 @@
         ],
         "type": "object"
       },
+      "FixedModel": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Model FQN: `provider/model`, e.g. `openai/gpt-5.2`.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/components/schemas/ModelParams"
+          },
+          "type": {
+            "description": "Run every turn on the model named in `name`.",
+            "enum": [
+              "fixed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "name"
+        ],
+        "type": "object"
+      },
       "GenerativeUIConfig": {
         "default": {
           "enabled": true
@@ -1606,6 +2405,17 @@
         ],
         "type": "object"
       },
+      "GetArtifactResponse": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Artifact"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
       "GetAvailableMCPServerResponse": {
         "properties": {
           "data": {
@@ -1628,10 +2438,46 @@
         ],
         "type": "object"
       },
+      "GetChannelResponse": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Channel"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
       "GetConfigurationResponse": {
         "properties": {
           "data": {
             "$ref": "#/components/schemas/Configuration"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "GetDecisionModelCatalogResponse": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogDecisionModelProvider"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "GetDecisionModelResponse": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ConfiguredDecisionModel"
           }
         },
         "required": [
@@ -1759,8 +2605,11 @@
             "minLength": 1,
             "type": "string"
           },
+          "metadata": {
+            "$ref": "#/components/schemas/SessionMetadata"
+          },
           "source": {
-            "$ref": "#/components/schemas/SessionSource"
+            "$ref": "#/components/schemas/SessionSourceSchedule"
           }
         },
         "required": [
@@ -2043,56 +2892,6 @@
         ],
         "type": "object"
       },
-      "InternalCreateSessionTurnRequest": {
-        "properties": {
-          "input": {
-            "description": "User messages for this turn. At least one is required.",
-            "items": {
-              "allOf": [
-                {
-                  "$ref": "#/components/schemas/UserMessage"
-                },
-                {
-                  "properties": {
-                    "content": {
-                      "anyOf": [
-                        {
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        {
-                          "items": {
-                            "$ref": "#/components/schemas/UserMessageContentItem"
-                          },
-                          "type": "array"
-                        }
-                      ]
-                    }
-                  },
-                  "type": "object"
-                }
-              ]
-            },
-            "minItems": 1,
-            "type": "array"
-          },
-          "previous_turn_id": {
-            "$ref": "#/components/schemas/PreviousTurnIdInput"
-          },
-          "stream": {
-            "default": false,
-            "description": "Must be false; streaming is not supported on this endpoint.",
-            "enum": [
-              false
-            ],
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "input"
-        ],
-        "type": "object"
-      },
       "LargeToolResponseConfig": {
         "default": {
           "enabled": true
@@ -2104,6 +2903,25 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "LegacyModel": {
+        "additionalProperties": false,
+        "deprecated": true,
+        "description": "Deprecated: send a fixed model with `type: \"fixed\"` instead.",
+        "properties": {
+          "name": {
+            "description": "Model FQN: `provider/model`, e.g. `openai/gpt-5.2`.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/components/schemas/ModelParams"
+          }
+        },
+        "required": [
+          "name"
+        ],
         "type": "object"
       },
       "LegacyTurnInputItem": {
@@ -2132,6 +2950,38 @@
           "data": {
             "items": {
               "$ref": "#/components/schemas/Agent"
+            },
+            "type": "array"
+          },
+          "pagination": {
+            "$ref": "#/components/schemas/TokenPagination"
+          }
+        },
+        "required": [
+          "data",
+          "pagination"
+        ],
+        "type": "object"
+      },
+      "ListArtifactFilesResponse": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactFile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "ListArtifactsResponse": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
             },
             "type": "array"
           },
@@ -2178,6 +3028,38 @@
           "data": {
             "items": {
               "$ref": "#/components/schemas/AvailableSkill"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "ListChannelsResponse": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/Channel"
+            },
+            "type": "array"
+          },
+          "pagination": {
+            "$ref": "#/components/schemas/TokenPagination"
+          }
+        },
+        "required": [
+          "data",
+          "pagination"
+        ],
+        "type": "object"
+      },
+      "ListDecisionModelsResponse": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ConfiguredDecisionModel"
             },
             "type": "array"
           }
@@ -2247,28 +3129,56 @@
         "type": "object"
       },
       "ListPermissionsData": {
-        "properties": {
-          "permissions": {
-            "additionalProperties": {
-              "items": {
-                "$ref": "#/components/schemas/ResourcePermission"
-              },
-              "type": "array"
-            },
-            "description": "Keyed by resource id for resource types, or by entity kind for `tenant` (e.g. `agent` → `CREATE`).",
-            "type": "object"
+        "discriminator": {
+          "mapping": {
+            "agent": "#/components/schemas/AgentListPermissionsData",
+            "artifact": "#/components/schemas/ArtifactListPermissionsData",
+            "sandbox_environment": "#/components/schemas/SandboxEnvironmentListPermissionsData",
+            "schedule": "#/components/schemas/ScheduleListPermissionsData",
+            "session": "#/components/schemas/SessionListPermissionsData",
+            "tenant": "#/components/schemas/TenantListPermissionsData"
           },
-          "type": {
-            "$ref": "#/components/schemas/PermissionResourceType"
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AgentListPermissionsData"
+          },
+          {
+            "$ref": "#/components/schemas/ScheduleListPermissionsData"
+          },
+          {
+            "$ref": "#/components/schemas/TenantListPermissionsData"
+          },
+          {
+            "$ref": "#/components/schemas/SandboxEnvironmentListPermissionsData"
+          },
+          {
+            "$ref": "#/components/schemas/SessionListPermissionsData"
+          },
+          {
+            "$ref": "#/components/schemas/ArtifactListPermissionsData"
+          }
+        ]
+      },
+      "ListPermissionsRequest": {
+        "properties": {
+          "resources": {
+            "description": "Resources to evaluate, grouped by resource type.",
+            "items": {
+              "$ref": "#/components/schemas/ListPermissionsResources"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "type": "array"
           }
         },
         "required": [
-          "type",
-          "permissions"
+          "resources"
         ],
         "type": "object"
       },
-      "ListPermissionsRequest": {
+      "ListPermissionsResources": {
         "properties": {
           "resource_ids": {
             "description": "Resource ids of `resource_type` to evaluate.",
@@ -2292,11 +3202,54 @@
       "ListPermissionsResponse": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/ListPermissionsData"
+            "items": {
+              "$ref": "#/components/schemas/ListPermissionsData"
+            },
+            "type": "array"
           }
         },
         "required": [
           "data"
+        ],
+        "type": "object"
+      },
+      "ListRoleAssignmentsResponse": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ListRoleAssignmentsResponseItem"
+            },
+            "type": "array"
+          },
+          "pagination": {
+            "$ref": "#/components/schemas/TokenPagination"
+          }
+        },
+        "required": [
+          "data",
+          "pagination"
+        ],
+        "type": "object"
+      },
+      "ListRoleAssignmentsResponseItem": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "description": "When the role was granted (ISO-8601 UTC).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/Subject"
+          }
+        },
+        "required": [
+          "subject",
+          "role",
+          "created_at"
         ],
         "type": "object"
       },
@@ -2351,6 +3304,20 @@
         "required": [
           "data",
           "pagination"
+        ],
+        "type": "object"
+      },
+      "ListSessionArtifactsResponse": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
         ],
         "type": "object"
       },
@@ -3018,6 +3985,19 @@
         ],
         "type": "object"
       },
+      "ModelDefinition": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/FixedModel"
+          },
+          {
+            "$ref": "#/components/schemas/AutoModel"
+          },
+          {
+            "$ref": "#/components/schemas/LegacyModel"
+          }
+        ]
+      },
       "ModelMessageDeltaEvent": {
         "properties": {
           "content": {
@@ -3362,6 +4342,22 @@
           }
         ]
       },
+      "ModelsConfiguration": {
+        "additionalProperties": false,
+        "properties": {
+          "names": {
+            "description": "Full names (account/model) of the tenant’s models. Empty until models are added.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "names"
+        ],
+        "type": "object"
+      },
       "MoonshotModelProvider": {
         "additionalProperties": false,
         "properties": {
@@ -3392,6 +4388,48 @@
         "required": [
           "auth",
           "models",
+          "type"
+        ],
+        "type": "object"
+      },
+      "OpenAIDecisionModel": {
+        "additionalProperties": false,
+        "properties": {
+          "auth": {
+            "$ref": "#/components/schemas/DecisionModelAuth"
+          },
+          "base_url": {
+            "default": "https://api.openai.com/v1",
+            "description": "Override of OpenAI's default API base URL.",
+            "format": "uri",
+            "type": "string"
+          },
+          "model_id": {
+            "description": "Upstream model identifier sent to the Decisions API.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ResourceName"
+              },
+              {
+                "description": "Unique within the tenant."
+              }
+            ]
+          },
+          "type": {
+            "enum": [
+              "openai"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "model_id",
+          "auth",
           "type"
         ],
         "type": "object"
@@ -3445,6 +4483,22 @@
         ],
         "type": "object"
       },
+      "PatchDecisionModelRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "is_default": {
+            "description": "Makes this the decision model Auto uses, replacing the current default.",
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "is_default"
+        ],
+        "type": "object"
+      },
       "PatchSandboxEnvironmentRequest": {
         "additionalProperties": false,
         "properties": {
@@ -3458,6 +4512,16 @@
           }
         },
         "type": "object"
+      },
+      "PendingApprovalToolCall": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ToolCallRef"
+          },
+          {
+            "$ref": "#/components/schemas/ToolCall"
+          }
+        ]
       },
       "PendingSandboxEnvironmentVersion": {
         "additionalProperties": false,
@@ -3480,7 +4544,8 @@
           "schedule",
           "session",
           "tenant",
-          "sandbox_environment"
+          "sandbox_environment",
+          "artifact"
         ],
         "type": "string"
       },
@@ -3620,6 +4685,37 @@
         ],
         "type": "object"
       },
+      "ResolvedModelProperties": {
+        "additionalProperties": false,
+        "description": "Model capability metadata and Auto routing support.",
+        "properties": {
+          "auto_routing": {
+            "$ref": "#/components/schemas/AutoRouting"
+          },
+          "context_length": {
+            "description": "Maximum context window size in tokens.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "max_output_tokens": {
+            "description": "Maximum output tokens the model can generate.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "reasoning_efforts": {
+            "description": "Supported reasoning-effort values for this model.",
+            "items": {
+              "$ref": "#/components/schemas/ReasoningEffort"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "auto_routing"
+        ],
+        "type": "object"
+      },
       "ResourceName": {
         "maxLength": 64,
         "minLength": 2,
@@ -3739,8 +4835,75 @@
         ],
         "type": "object"
       },
+      "Role": {
+        "description": "Role granted to a subject on a resource.",
+        "enum": [
+          "session-viewer",
+          "artifact-viewer",
+          "artifact-editor",
+          "artifact-manager"
+        ],
+        "type": "string"
+      },
+      "RoleAssignmentResource": {
+        "additionalProperties": false,
+        "properties": {
+          "resource_id": {
+            "description": "ID of the resource.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "resource_type": {
+            "$ref": "#/components/schemas/RoleAssignmentResourceType"
+          }
+        },
+        "required": [
+          "resource_type",
+          "resource_id"
+        ],
+        "type": "object"
+      },
+      "RoleAssignmentResourceType": {
+        "description": "Kind of resource the roles are granted on.",
+        "enum": [
+          "artifact"
+        ],
+        "type": "string"
+      },
+      "RoleAssignmentSubject": {
+        "additionalProperties": false,
+        "properties": {
+          "subject_id": {
+            "description": "ID of the subject; your tenant ID for a `tenant` subject.",
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "subject_type": {
+            "$ref": "#/components/schemas/RoleAssignmentSubjectType"
+          }
+        },
+        "required": [
+          "subject_id",
+          "subject_type"
+        ],
+        "type": "object"
+      },
+      "RoleAssignmentSubjectType": {
+        "description": "Kind of subject. A `tenant` subject is everyone in the tenant.",
+        "enum": [
+          "user",
+          "team",
+          "virtual_account",
+          "tenant"
+        ],
+        "type": "string"
+      },
       "RuntimeConfig": {
         "default": {
+          "artifacts": {
+            "enabled": false
+          },
           "ask_user_questions": {
             "enabled": true
           },
@@ -3771,6 +4934,9 @@
           }
         },
         "properties": {
+          "artifacts": {
+            "$ref": "#/components/schemas/ArtifactsConfig"
+          },
           "ask_user_questions": {
             "$ref": "#/components/schemas/AskUserQuestionsConfig"
           },
@@ -3829,7 +4995,7 @@
             "type": "boolean"
           },
           "environment_name": {
-            "description": "Name of a configured sandbox environment to use. Must exist when set.",
+            "description": "Name of a configured sandbox environment to use. Required when sandbox is enabled and the provider supports environments.",
             "minLength": 1,
             "type": "string"
           },
@@ -3980,6 +5146,31 @@
           "deleted"
         ],
         "type": "string"
+      },
+      "SandboxEnvironmentListPermissionsData": {
+        "properties": {
+          "permissions": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ResourcePermission"
+              },
+              "type": "array"
+            },
+            "description": "Granted actions keyed by resource id.",
+            "type": "object"
+          },
+          "type": {
+            "enum": [
+              "sandbox_environment"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "permissions"
+        ],
+        "type": "object"
       },
       "SandboxEnvironmentManifest": {
         "additionalProperties": false,
@@ -4233,6 +5424,31 @@
           "created_by_subject",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "ScheduleListPermissionsData": {
+        "properties": {
+          "permissions": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ResourcePermission"
+              },
+              "type": "array"
+            },
+            "description": "Granted actions keyed by resource id.",
+            "type": "object"
+          },
+          "type": {
+            "enum": [
+              "schedule"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "permissions"
         ],
         "type": "object"
       },
@@ -4497,6 +5713,7 @@
             "thread.context_compaction_started": "#/components/schemas/ThreadContextCompactionStartedEvent",
             "thread.created": "#/components/schemas/ThreadCreatedEvent",
             "thread.done": "#/components/schemas/ThreadDoneEvent",
+            "thread.switch_model": "#/components/schemas/ThreadSwitchModelEvent",
             "tool.approval_required": "#/components/schemas/ToolApprovalRequiredEvent",
             "tool.response": "#/components/schemas/ToolResponseEvent",
             "tool.response_required": "#/components/schemas/ToolResponseRequiredEvent",
@@ -4528,6 +5745,9 @@
           },
           {
             "$ref": "#/components/schemas/ThreadCreatedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ThreadSwitchModelEvent"
           },
           {
             "$ref": "#/components/schemas/ThreadDoneEvent"
@@ -4590,16 +5810,12 @@
             "description": "When the session was shared with the subject (ISO-8601 UTC).",
             "type": "string"
           },
-          "granted_by_subject": {
-            "$ref": "#/components/schemas/Subject"
-          },
           "subject": {
             "$ref": "#/components/schemas/SessionGrantSubject"
           }
         },
         "required": [
           "subject",
-          "granted_by_subject",
           "created_at"
         ],
         "type": "object"
@@ -4662,6 +5878,31 @@
         },
         "required": [
           "status"
+        ],
+        "type": "object"
+      },
+      "SessionListPermissionsData": {
+        "properties": {
+          "permissions": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/SessionResourcePermission"
+              },
+              "type": "array"
+            },
+            "description": "Granted actions keyed by resource id.",
+            "type": "object"
+          },
+          "type": {
+            "enum": [
+              "session"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "permissions"
         ],
         "type": "object"
       },
@@ -4829,6 +6070,15 @@
         "additionalProperties": false,
         "properties": {
           "aggregate_value": {
+            "description": "Value across every session on the agent, or null when the caller may not see other users sessions.",
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "created_by_me_aggregate_value": {
+            "description": "Value across the sessions the caller created.",
             "minimum": 0,
             "type": "number"
           },
@@ -4859,6 +6109,7 @@
         "required": [
           "name",
           "aggregate_value",
+          "created_by_me_aggregate_value",
           "description",
           "unit"
         ],
@@ -4896,6 +6147,15 @@
         ],
         "type": "object"
       },
+      "SessionResourcePermission": {
+        "description": "Granted action on a session.",
+        "enum": [
+          "USE",
+          "MANAGE",
+          "DELETE"
+        ],
+        "type": "string"
+      },
       "SessionSharingCapability": {
         "properties": {
           "granularity": {
@@ -4913,17 +6173,35 @@
         "type": "object"
       },
       "SessionSource": {
+        "additionalProperties": false,
         "description": "How this session was created (e.g. a schedule run). Null for interactive sessions.",
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/SessionSourceSchedule"
+        "properties": {
+          "id": {
+            "description": "Schedule id.",
+            "minLength": 1,
+            "type": "string"
           },
-          {
-            "$ref": "#/components/schemas/SessionSourceService"
+          "run_id": {
+            "description": "Schedule run id.",
+            "minLength": 1,
+            "type": "string"
           },
-          {
-            "type": "null"
+          "type": {
+            "description": "Session was created by a schedule run.",
+            "enum": [
+              "schedule"
+            ],
+            "type": "string"
           }
+        },
+        "required": [
+          "type",
+          "id",
+          "run_id"
+        ],
+        "type": [
+          "object",
+          "null"
         ]
       },
       "SessionSourceSchedule": {
@@ -4954,32 +6232,21 @@
         ],
         "type": "object"
       },
-      "SessionSourceService": {
-        "additionalProperties": false,
-        "properties": {
-          "type": {
-            "description": "Session was created by a service caller (service API key create-turn).",
-            "enum": [
-              "service"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "type"
-        ],
-        "type": "object"
-      },
       "SessionSourceType": {
         "description": "When set, returns only sessions created by this source type.",
         "enum": [
-          "schedule",
-          "service"
+          "schedule"
         ],
         "type": "string"
       },
       "SettingsCapability": {
         "properties": {
+          "auto_model_routing": {
+            "$ref": "#/components/schemas/SettingsCapabilitySection"
+          },
+          "decision_models": {
+            "$ref": "#/components/schemas/SettingsCapabilitySection"
+          },
           "mcp_servers": {
             "$ref": "#/components/schemas/SettingsCapabilitySection"
           },
@@ -5005,7 +6272,9 @@
           "skills",
           "sandbox_providers",
           "web_search",
-          "memory_providers"
+          "memory_providers",
+          "auto_model_routing",
+          "decision_models"
         ],
         "type": "object"
       },
@@ -5132,6 +6401,61 @@
           "subject_id",
           "subject_type",
           "subject_display_name"
+        ],
+        "type": "object"
+      },
+      "SupportedAutoRouting": {
+        "additionalProperties": false,
+        "properties": {
+          "categories": {
+            "description": "Categories the model can serve.",
+            "items": {
+              "$ref": "#/components/schemas/AutoRoutingCategory"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "enabled": {
+            "description": "Whether the model is in the tenant's Auto candidate list.",
+            "type": "boolean"
+          },
+          "supported": {
+            "description": "The model supports Auto routing.",
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "supported",
+          "categories",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "TenantListPermissionsData": {
+        "properties": {
+          "permissions": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ResourcePermission"
+              },
+              "type": "array"
+            },
+            "description": "Granted actions keyed by entity kind (e.g. `agent` → `CREATE`).",
+            "type": "object"
+          },
+          "type": {
+            "enum": [
+              "tenant"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "permissions"
         ],
         "type": "object"
       },
@@ -5377,6 +6701,44 @@
         ],
         "type": "object"
       },
+      "ThreadSwitchModelEvent": {
+        "properties": {
+          "created_at": {
+            "description": "ISO 8601 event timestamp.",
+            "type": "string"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/DecisionModelChoice"
+          },
+          "id": {
+            "description": "Unique identifier for the event (monotonic ULID).",
+            "type": "string"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model"
+          },
+          "thread_id": {
+            "description": "Thread the model was selected for.",
+            "type": "string"
+          },
+          "type": {
+            "description": "Model routing chose the model a thread runs on, before its first model call.",
+            "enum": [
+              "thread.switch_model"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id",
+          "created_at",
+          "thread_id",
+          "model",
+          "decision"
+        ],
+        "type": "object"
+      },
       "Timezone": {
         "default": "UTC",
         "description": "IANA time zone the cron expression is evaluated in.",
@@ -5499,8 +6861,16 @@
             "description": "ISO 8601 event timestamp.",
             "type": "string"
           },
+          "expires_at": {
+            "description": "ISO 8601 deadline shared by every tool call here. Absent when the wait is unbounded.",
+            "type": "string"
+          },
           "id": {
             "description": "Unique identifier for the event (monotonic ULID).",
+            "type": "string"
+          },
+          "sandbox_source_tool_call_id": {
+            "description": "Sandbox tool call whose script made these calls. Absent when the model called the tool directly.",
             "type": "string"
           },
           "thread_id": {
@@ -5510,7 +6880,7 @@
           "tool_calls": {
             "description": "Tool calls waiting for approval.",
             "items": {
-              "$ref": "#/components/schemas/ToolCallRef"
+              "$ref": "#/components/schemas/PendingApprovalToolCall"
             },
             "type": "array"
           },
@@ -5570,6 +6940,7 @@
         "discriminator": {
           "mapping": {
             "mcp": "#/components/schemas/MCPToolInfo",
+            "trueforge-system": "#/components/schemas/TrueForgeSystemToolInfo",
             "truefoundry-system": "#/components/schemas/TrueFoundrySystemToolInfo"
           },
           "propertyName": "type"
@@ -5577,6 +6948,9 @@
         "oneOf": [
           {
             "$ref": "#/components/schemas/TrueFoundrySystemToolInfo"
+          },
+          {
+            "$ref": "#/components/schemas/TrueForgeSystemToolInfo"
           },
           {
             "$ref": "#/components/schemas/MCPToolInfo"
@@ -5657,6 +7031,30 @@
           "created_at",
           "thread_id",
           "tool_calls"
+        ],
+        "type": "object"
+      },
+      "TrueForgeSystemToolInfo": {
+        "properties": {
+          "name": {
+            "description": "System tool name.",
+            "type": "string"
+          },
+          "server_name": {
+            "description": "Name of the server that provides this tool. Absent on tool calls saved before this field existed.",
+            "type": "string"
+          },
+          "type": {
+            "description": "Built-in harness system tool; alias of `truefoundry-system`.",
+            "enum": [
+              "trueforge-system"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
         ],
         "type": "object"
       },
@@ -5773,6 +7171,10 @@
         "properties": {
           "name": {
             "description": "System tool name.",
+            "type": "string"
+          },
+          "server_name": {
+            "description": "Name of the server that provides this tool. Absent on tool calls saved before this field existed.",
             "type": "string"
           },
           "type": {
@@ -6176,6 +7578,7 @@
             "thread.context_compaction_started": "#/components/schemas/ThreadContextCompactionStartedEvent",
             "thread.created": "#/components/schemas/ThreadCreatedEvent",
             "thread.done": "#/components/schemas/ThreadDoneEvent",
+            "thread.switch_model": "#/components/schemas/ThreadSwitchModelEvent",
             "tool.approval_required": "#/components/schemas/ToolApprovalRequiredEvent",
             "tool.response": "#/components/schemas/ToolResponseEvent",
             "tool.response_required": "#/components/schemas/ToolResponseRequiredEvent",
@@ -6201,6 +7604,9 @@
           },
           {
             "$ref": "#/components/schemas/ThreadCreatedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ThreadSwitchModelEvent"
           },
           {
             "$ref": "#/components/schemas/ThreadDoneEvent"
@@ -6351,6 +7757,28 @@
           }
         ]
       },
+      "UnsupportedAutoRouting": {
+        "additionalProperties": false,
+        "properties": {
+          "supported": {
+            "description": "The model does not support Auto routing.",
+            "enum": [
+              false
+            ],
+            "type": "boolean"
+          },
+          "unsupported_reason": {
+            "description": "Why the model does not support Auto routing.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "supported",
+          "unsupported_reason"
+        ],
+        "type": "object"
+      },
       "UpdateAgentRequest": {
         "additionalProperties": false,
         "properties": {
@@ -6368,11 +7796,62 @@
         ],
         "type": "object"
       },
+      "UpdateArtifactRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "New artifact name. Whitespace is collapsed and trimmed; must not be blank.",
+            "maxLength": 50,
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u202A-\\u202E\\u2066-\\u2069/\\\\:*?\"<>|]*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "UpdateArtifactResponse": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Artifact"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "UpdateChannelRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "manifest": {
+            "$ref": "#/components/schemas/ChannelManifest"
+          }
+        },
+        "required": [
+          "manifest"
+        ],
+        "type": "object"
+      },
       "UpdateConfigurationRequest": {
         "additionalProperties": false,
         "properties": {
           "manifest": {
             "$ref": "#/components/schemas/ConfigurationManifestPatch"
+          }
+        },
+        "required": [
+          "manifest"
+        ],
+        "type": "object"
+      },
+      "UpdateDecisionModelRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "manifest": {
+            "$ref": "#/components/schemas/DecisionModelManifest"
           }
         },
         "required": [
@@ -6414,6 +7893,75 @@
         "required": [
           "manifest"
         ],
+        "type": "object"
+      },
+      "UpdateRoleAssignmentsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "grant": {
+            "default": [],
+            "description": "Roles to grant (up to 50).",
+            "items": {
+              "$ref": "#/components/schemas/UpdateRoleAssignmentsRequestGrant"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "revoke": {
+            "default": [],
+            "description": "Subjects whose roles on a resource are removed (up to 50).",
+            "items": {
+              "$ref": "#/components/schemas/UpdateRoleAssignmentsRequestRevocation"
+            },
+            "maxItems": 50,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateRoleAssignmentsRequestGrant": {
+        "additionalProperties": false,
+        "properties": {
+          "resource": {
+            "$ref": "#/components/schemas/RoleAssignmentResource"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/RoleAssignmentSubject"
+          }
+        },
+        "required": [
+          "subject",
+          "role",
+          "resource"
+        ],
+        "type": "object"
+      },
+      "UpdateRoleAssignmentsRequestRevocation": {
+        "additionalProperties": false,
+        "properties": {
+          "resource_id": {
+            "description": "ID of the resource.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "subject_id": {
+            "description": "ID of the subject; your tenant ID for a `tenant` subject.",
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject_id",
+          "resource_id"
+        ],
+        "type": "object"
+      },
+      "UpdateRoleAssignmentsResponse": {
+        "properties": {},
         "type": "object"
       },
       "UpdateSandboxEnvironmentRequest": {
@@ -6617,6 +8165,7 @@
       "UserMessageContentItem": {
         "discriminator": {
           "mapping": {
+            "artifact": "#/components/schemas/ArtifactContent",
             "file": "#/components/schemas/FileContent",
             "text": "#/components/schemas/TextContent"
           },
@@ -6628,6 +8177,9 @@
           },
           {
             "$ref": "#/components/schemas/FileContent"
+          },
+          {
+            "$ref": "#/components/schemas/ArtifactContent"
           }
         ]
       },
@@ -6991,7 +8543,7 @@
                 }
               }
             },
-            "description": "Permissions envelope: `{ type, permissions }`."
+            "description": "One `{ type, permissions }` entry per requested resource type, in request order."
           },
           "400": {
             "content": {
@@ -7356,7 +8908,7 @@
     },
     "/api/internal/sessions/get-or-create-by-external-id": {
       "post": {
-        "description": "Idempotent get-or-create: returns the existing session for this `external_id`, or creates one",
+        "description": "Idempotent get-or-create: returns the existing session for this `external_id`, or creates one. Optional `metadata` is applied only on create and ignored for an existing session.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -7439,127 +8991,6 @@
           "sessions"
         ],
         "x-fern-sdk-method-name": "get_or_create_by_external_id"
-      }
-    },
-    "/api/internal/sessions/{session_id}/turns": {
-      "post": {
-        "description": "Service API key. Non-streaming; requires external_id and a non-null source.",
-        "parameters": [
-          {
-            "description": "Session identifier.",
-            "in": "path",
-            "name": "session_id",
-            "required": true,
-            "schema": {
-              "description": "Session identifier.",
-              "maxLength": 64,
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/InternalCreateSessionTurnRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GetTurnResponse"
-                }
-              }
-            },
-            "description": "The running turn."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RequestErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid request body."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RequestErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid service credential."
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RequestErrorResponse"
-                }
-              }
-            },
-            "description": "Session lacks external_id or source and is not eligible."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RequestErrorResponse"
-                }
-              }
-            },
-            "description": "Session, prior turn, or referenced agent not found."
-          },
-          "412": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RequestErrorResponse"
-                }
-              }
-            },
-            "description": "Requested action cannot be performed on the session because it is no longer usable."
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RequestErrorResponse"
-                }
-              }
-            },
-            "description": "Request body exceeds the configured maximum size (MAX_REQUEST_BODY_BYTES)."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RequestErrorResponse"
-                }
-              }
-            },
-            "description": "Missing agent/resource, sandbox unavailable, or turn input conflicts with session state."
-          }
-        },
-        "summary": "Create and execute a turn in a session (internal)",
-        "tags": [
-          "Internal"
-        ],
-        "x-excluded": true,
-        "x-fern-sdk-group-name": [
-          "internal",
-          "sessions"
-        ],
-        "x-fern-sdk-method-name": "create_turn"
       }
     },
     "/api/v1/agents": {
@@ -7729,7 +9160,7 @@
     },
     "/api/v1/agents/{agent_id}": {
       "delete": {
-        "description": "Delete a configured agent by immutable id.",
+        "description": "Delete a configured agent by immutable id, along with its channels.",
         "parameters": [
           {
             "description": "Immutable agent identifier.",
@@ -7904,7 +9335,7 @@
                 }
               }
             },
-            "description": "The agent spec is valid but requires a capability this server does not provide (e.g. sandbox or skills)."
+            "description": "The agent spec is valid but requires a capability this server does not provide (e.g. sandbox or skills), or the agent has an active channel and the spec needs a person in the UI."
           }
         },
         "summary": "Update an agent",
@@ -7986,6 +9417,404 @@
           "agents"
         ],
         "x-fern-sdk-method-name": "get_code_snippets"
+      }
+    },
+    "/api/v1/artifacts": {
+      "get": {
+        "description": "List artifacts the caller can read (created by them or shared with them), most recently updated first. Optionally filter by name substring.",
+        "parameters": [
+          {
+            "description": "Page size. Defaults to 25",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "description": "Page size. Defaults to 25",
+              "maximum": 25,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque token from a previous response `next_page_token`.",
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "description": "Opaque token from a previous response `next_page_token`.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive substring match on artifact name.",
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "description": "Case-insensitive substring match on artifact name.",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListArtifactsResponse"
+                }
+              }
+            },
+            "description": "Paginated artifacts."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid query parameters or page token."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          }
+        },
+        "summary": "List artifacts",
+        "tags": [
+          "Artifacts"
+        ],
+        "x-fern-pagination": {
+          "cursor": "$request.page_token",
+          "next_cursor": "$response.pagination.next_page_token",
+          "results": "$response.data"
+        },
+        "x-fern-sdk-group-name": [
+          "artifacts"
+        ],
+        "x-fern-sdk-method-name": "list"
+      }
+    },
+    "/api/v1/artifacts/{artifact_id}": {
+      "delete": {
+        "description": "Delete an artifact.",
+        "parameters": [
+          {
+            "description": "Artifact identifier.",
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "description": "Artifact identifier.",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteArtifactResponse"
+                }
+              }
+            },
+            "description": "Artifact deleted."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Caller lacks MANAGE access to the artifact."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Artifact not found."
+          }
+        },
+        "summary": "Delete an artifact",
+        "tags": [
+          "Artifacts"
+        ],
+        "x-fern-sdk-group-name": [
+          "artifacts"
+        ],
+        "x-fern-sdk-method-name": "delete"
+      },
+      "get": {
+        "description": "Get an artifact with its files metadata.",
+        "parameters": [
+          {
+            "description": "Artifact identifier.",
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "description": "Artifact identifier.",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetArtifactResponse"
+                }
+              }
+            },
+            "description": "Artifact."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Caller does not have access to the artifact."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Artifact not found."
+          }
+        },
+        "summary": "Get an artifact",
+        "tags": [
+          "Artifacts"
+        ],
+        "x-fern-sdk-group-name": [
+          "artifacts"
+        ],
+        "x-fern-sdk-method-name": "get"
+      }
+    },
+    "/api/v1/artifacts/{artifact_id}/files": {
+      "get": {
+        "description": "List one directory of the artifact's files, with download URLs for files.",
+        "parameters": [
+          {
+            "description": "Artifact identifier.",
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "description": "Artifact identifier.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Directory to list, relative to the artifact files (e.g. `data/`). Defaults to the top level.",
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "description": "Directory to list, relative to the artifact files (e.g. `data/`). Defaults to the top level.",
+              "maxLength": 512,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListArtifactFilesResponse"
+                }
+              }
+            },
+            "description": "Files and directories directly under the path."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid path."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Caller does not have access to the artifact."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Artifact, its files, or the path not found."
+          }
+        },
+        "summary": "List artifact files",
+        "tags": [
+          "Artifacts"
+        ],
+        "x-fern-request-name": "ListArtifactFilesRequest",
+        "x-fern-sdk-group-name": [
+          "artifacts"
+        ],
+        "x-fern-sdk-method-name": "list_files"
+      }
+    },
+    "/api/v1/artifacts/{artifact_id}/update": {
+      "post": {
+        "description": "Update an artifact.",
+        "parameters": [
+          {
+            "description": "Artifact identifier.",
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "description": "Artifact identifier.",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateArtifactRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateArtifactResponse"
+                }
+              }
+            },
+            "description": "Artifact updated."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request body."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Caller lacks WRITE access to the artifact."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Artifact not found."
+          }
+        },
+        "summary": "Update an artifact",
+        "tags": [
+          "Artifacts"
+        ],
+        "x-fern-sdk-group-name": [
+          "artifacts"
+        ],
+        "x-fern-sdk-method-name": "update"
       }
     },
     "/api/v1/auth/callback": {
@@ -8127,6 +9956,32 @@
         "x-fern-sdk-method-name": "me"
       }
     },
+    "/api/v1/auth/refresh": {
+      "post": {
+        "description": "Renews the browser session cookies from the refresh-token cookie. Returns 401 when the session cannot be renewed.",
+        "responses": {
+          "204": {
+            "description": "Session cookies renewed."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "The session cannot be renewed; sign in again."
+          }
+        },
+        "summary": "Refresh the browser session",
+        "tags": [
+          "Auth"
+        ],
+        "x-excluded": true,
+        "x-fern-ignore": true
+      }
+    },
     "/api/v1/capabilities": {
       "get": {
         "description": "Report optional runtime capabilities available for this tenant.",
@@ -8160,6 +10015,42 @@
           "server"
         ],
         "x-fern-sdk-method-name": "get_capabilities"
+      }
+    },
+    "/api/v1/catalogs/decision-models": {
+      "get": {
+        "description": "Shipped decision-model presets for Auto routing (discovery-only).",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetDecisionModelCatalogResponse"
+                }
+              }
+            },
+            "description": "Shipped decision-model presets."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Not authenticated."
+          }
+        },
+        "summary": "Get the decision model catalog",
+        "tags": [
+          "Models"
+        ],
+        "x-fern-sdk-group-name": [
+          "catalogs",
+          "decisionModels"
+        ],
+        "x-fern-sdk-method-name": "list"
       }
     },
     "/api/v1/catalogs/mcp-servers": {
@@ -8376,6 +10267,387 @@
           "webSearchProviders"
         ],
         "x-fern-sdk-method-name": "list"
+      }
+    },
+    "/api/v1/channels": {
+      "get": {
+        "description": "List the channels of the given agents that the caller created or whose agent they manage, newest first.",
+        "parameters": [
+          {
+            "description": "Page size. Defaults to 25",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "description": "Page size. Defaults to 25",
+              "maximum": 25,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque token from a previous response `next_page_token`.",
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "description": "Opaque token from a previous response `next_page_token`.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Agents whose channels to list (comma-separated names).",
+            "in": "query",
+            "name": "agent_names",
+            "required": true,
+            "schema": {
+              "description": "Agents whose channels to list (comma-separated names).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListChannelsResponse"
+                }
+              }
+            },
+            "description": "Paginated matching channels. Secrets are redacted."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid query parameters or page token."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          }
+        },
+        "summary": "List channels",
+        "tags": [
+          "Channels"
+        ],
+        "x-fern-pagination": {
+          "cursor": "$request.page_token",
+          "next_cursor": "$response.pagination.next_page_token",
+          "results": "$response.data"
+        },
+        "x-fern-sdk-group-name": [
+          "channels"
+        ],
+        "x-fern-sdk-method-name": "list"
+      },
+      "post": {
+        "description": "Connect an external messaging app to an agent, at most one per channel type. The app's credentials are checked before saving.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateChannelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetChannelResponse"
+                }
+              }
+            },
+            "description": "The created channel."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid body, a redacted secret on create, or credentials the app rejects."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Agent not found, or you cannot manage it."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "The agent already has a channel of this type, or the app already backs a channel."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Slack could not check the credentials right now; retry."
+          }
+        },
+        "summary": "Create a channel",
+        "tags": [
+          "Channels"
+        ],
+        "x-fern-sdk-group-name": [
+          "channels"
+        ],
+        "x-fern-sdk-method-name": "create"
+      }
+    },
+    "/api/v1/channels/{channel_id}": {
+      "delete": {
+        "description": "Delete a channel. Its app stops reaching the agent.",
+        "parameters": [
+          {
+            "description": "Immutable channel identifier.",
+            "in": "path",
+            "name": "channel_id",
+            "required": true,
+            "schema": {
+              "description": "Immutable channel identifier.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteChannelResponse"
+                }
+              }
+            },
+            "description": "Channel deleted."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Channel not found, or you cannot manage its agent."
+          }
+        },
+        "summary": "Delete a channel",
+        "tags": [
+          "Channels"
+        ],
+        "x-fern-sdk-group-name": [
+          "channels"
+        ],
+        "x-fern-sdk-method-name": "delete"
+      },
+      "get": {
+        "description": "A single channel. Secrets are redacted.",
+        "parameters": [
+          {
+            "description": "Immutable channel identifier.",
+            "in": "path",
+            "name": "channel_id",
+            "required": true,
+            "schema": {
+              "description": "Immutable channel identifier.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetChannelResponse"
+                }
+              }
+            },
+            "description": "The channel."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Channel not found, or you cannot manage its agent."
+          }
+        },
+        "summary": "Get a channel",
+        "tags": [
+          "Channels"
+        ],
+        "x-fern-sdk-group-name": [
+          "channels"
+        ],
+        "x-fern-sdk-method-name": "get"
+      },
+      "put": {
+        "description": "Replace the manifest; the agent is fixed at create. A redacted secret keeps the stored value, and changed credentials are checked again.",
+        "parameters": [
+          {
+            "description": "Immutable channel identifier.",
+            "in": "path",
+            "name": "channel_id",
+            "required": true,
+            "schema": {
+              "description": "Immutable channel identifier.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateChannelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetChannelResponse"
+                }
+              }
+            },
+            "description": "The updated channel."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid body, a redacted secret with no stored value to keep, or credentials the app rejects."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Channel not found, or you cannot manage its agent."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "The app already backs another channel, or the channel changed while saving."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Slack could not check the credentials right now; retry."
+          }
+        },
+        "summary": "Update a channel",
+        "tags": [
+          "Channels"
+        ],
+        "x-fern-sdk-group-name": [
+          "channels"
+        ],
+        "x-fern-sdk-method-name": "update"
       }
     },
     "/api/v1/mcp-servers": {
@@ -8812,7 +11084,7 @@
     },
     "/api/v1/models": {
       "get": {
-        "description": "Configured models as a slim FQN list for the composer.",
+        "description": "Configured models as a slim FQN list for the composer. Each model reports whether it supports Auto routing and, if so, the categories it serves.",
         "responses": {
           "200": {
             "content": {
@@ -8850,6 +11122,214 @@
           "description": "List the models you can reference in an agent or draft manifest. Use it to find a valid model identifier before setting one on an agent.",
           "name": "list_models"
         }
+      }
+    },
+    "/api/v1/role-assignments": {
+      "get": {
+        "description": "List the subjects granted a role on a resource, oldest grant first. Requires read access to the resource.",
+        "parameters": [
+          {
+            "description": "Kind of resource the roles are granted on.",
+            "in": "query",
+            "name": "resource_type",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RoleAssignmentResourceType"
+            }
+          },
+          {
+            "description": "ID of the resource.",
+            "in": "query",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "description": "ID of the resource.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size. Defaults to 25",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "description": "Page size. Defaults to 25",
+              "maximum": 25,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque token from a previous response `next_page_token`.",
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "description": "Opaque token from a previous response `next_page_token`.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListRoleAssignmentsResponse"
+                }
+              }
+            },
+            "description": "Paginated role assignments."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid query parameters or page token."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Caller cannot read the resource."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Resource not found or not accessible to the caller."
+          }
+        },
+        "summary": "List role assignments",
+        "tags": [
+          "Users"
+        ],
+        "x-fern-pagination": {
+          "cursor": "$request.page_token",
+          "next_cursor": "$response.pagination.next_page_token",
+          "results": "$response.data"
+        },
+        "x-fern-sdk-group-name": [
+          "role_assignments"
+        ],
+        "x-fern-sdk-method-name": "list"
+      },
+      "post": {
+        "description": "Grant and revoke roles on resources in one atomic request; revokes apply first. Requires manage access to every resource. Changing a role needs a revoke of the existing role.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRoleAssignmentsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateRoleAssignmentsResponse"
+                }
+              }
+            },
+            "description": "Roles updated."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request body."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Caller cannot manage a resource."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Resource not found or not accessible to the caller."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "A subject already holds another role on the resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid role, subject or user."
+          }
+        },
+        "summary": "Update role assignments",
+        "tags": [
+          "Users"
+        ],
+        "x-fern-sdk-group-name": [
+          "role_assignments"
+        ],
+        "x-fern-sdk-method-name": "update"
       }
     },
     "/api/v1/sandbox-environments": {
@@ -10390,6 +12870,65 @@
         "x-fern-sdk-method-name": "update"
       }
     },
+    "/api/v1/sessions/{session_id}/artifacts": {
+      "get": {
+        "description": "List artifacts created or updated in this session, most recently updated first.",
+        "parameters": [
+          {
+            "description": "Session identifier.",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "description": "Session identifier.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSessionArtifactsResponse"
+                }
+              }
+            },
+            "description": "Artifacts of the session."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Caller cannot read this session."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Session not found."
+          }
+        },
+        "summary": "List session artifacts",
+        "tags": [
+          "Agent Sessions"
+        ],
+        "x-fern-sdk-group-name": [
+          "sessions"
+        ],
+        "x-fern-sdk-method-name": "list_artifacts"
+      }
+    },
     "/api/v1/sessions/{session_id}/cancel": {
       "post": {
         "description": "Cancel the running last turn for a session. Only the session creator may cancel.",
@@ -11541,7 +14080,7 @@
     },
     "/api/v1/settings/configuration": {
       "get": {
-        "description": "Tenant-wide feature switches. Tenants with nothing saved yet get every switch enabled.",
+        "description": "Tenant-wide feature switches. Tenants with nothing saved yet get the default switches.",
         "responses": {
           "200": {
             "content": {
@@ -11585,7 +14124,7 @@
         "x-fern-sdk-method-name": "get"
       },
       "patch": {
-        "description": "Updates the switches present in the body and leaves the rest. Turning web search off applies to new chats; chats already using it keep it.",
+        "description": "Updates the switches present in the body and leaves the rest. Turning web search off applies to new chats; chats already using it keep it. Auto candidate models must be models the caller has access to and, where model routing is on, cover every routing category.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -11615,7 +14154,7 @@
                 }
               }
             },
-            "description": "Invalid request body."
+            "description": "Invalid request body, a candidate model the caller cannot access, or candidate models that leave a routing category without a model."
           },
           "401": {
             "content": {
@@ -11647,6 +14186,286 @@
           "configuration"
         ],
         "x-fern-sdk-method-name": "update"
+      }
+    },
+    "/api/v1/settings/decision-models": {
+      "get": {
+        "description": "All configured decision models. `auth.api_key` is redacted.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListDecisionModelsResponse"
+                }
+              }
+            },
+            "description": "All configured decision models."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid Bearer token or auth cookie."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Authenticated but not an admin."
+          }
+        },
+        "summary": "List decision models",
+        "tags": [
+          "Models"
+        ],
+        "x-fern-sdk-group-name": [
+          "settings",
+          "decisionModels"
+        ],
+        "x-fern-sdk-method-name": "list"
+      },
+      "post": {
+        "description": "Fails if `name` is already taken. The first decision model becomes the default Auto uses. `auth.api_key`: a real value is required; redacted with no stored secret returns 400.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDecisionModelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetDecisionModelResponse"
+                }
+              }
+            },
+            "description": "The created decision model."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request body, blocked base URL, or redacted API key with no stored secret to keep."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "A decision model with this name already exists, or the default changed concurrently."
+          }
+        },
+        "summary": "Create a decision model",
+        "tags": [
+          "Models"
+        ],
+        "x-fern-sdk-group-name": [
+          "settings",
+          "decisionModels"
+        ],
+        "x-fern-sdk-method-name": "create"
+      },
+      "put": {
+        "description": "Upserts by `name`. The first decision model becomes the default Auto uses; replacing never moves it. `auth.api_key`: real value sets/rotates; redacted keeps existing (400 if none).",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDecisionModelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetDecisionModelResponse"
+                }
+              }
+            },
+            "description": "The saved decision model."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request body, blocked base URL, or redacted API key with no stored secret to keep."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "The default changed concurrently."
+          }
+        },
+        "summary": "Create or replace a decision model",
+        "tags": [
+          "Models"
+        ],
+        "x-fern-sdk-group-name": [
+          "settings",
+          "decisionModels"
+        ],
+        "x-fern-sdk-method-name": "create_or_update"
+      }
+    },
+    "/api/v1/settings/decision-models/{name}": {
+      "delete": {
+        "description": "Rejected for the default decision model; make another the default first.",
+        "parameters": [
+          {
+            "description": "Decision model name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "Decision model name.",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteDecisionModelResponse"
+                }
+              }
+            },
+            "description": "Decision model deleted."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Decision model not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "The decision model is the default."
+          }
+        },
+        "summary": "Delete a decision model",
+        "tags": [
+          "Models"
+        ],
+        "x-fern-sdk-group-name": [
+          "settings",
+          "decisionModels"
+        ],
+        "x-fern-sdk-method-name": "delete"
+      },
+      "patch": {
+        "description": "Make a decision model the one Auto uses, replacing the current default.",
+        "parameters": [
+          {
+            "description": "Decision model name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "Decision model name.",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchDecisionModelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetDecisionModelResponse"
+                }
+              }
+            },
+            "description": "The updated decision model."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "Decision model not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestErrorResponse"
+                }
+              }
+            },
+            "description": "The default changed concurrently."
+          }
+        },
+        "summary": "Set the default decision model",
+        "tags": [
+          "Models"
+        ],
+        "x-fern-sdk-group-name": [
+          "settings",
+          "decisionModels"
+        ],
+        "x-fern-sdk-method-name": "setDefault"
       }
     },
     "/api/v1/settings/mcp-servers": {
@@ -12966,7 +15785,13 @@
       "name": "Schedules"
     },
     {
+      "name": "Channels"
+    },
+    {
       "name": "Agent Sessions"
+    },
+    {
+      "name": "Artifacts"
     }
   ],
   "webhooks": {}

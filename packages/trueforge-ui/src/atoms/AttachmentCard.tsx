@@ -1,7 +1,9 @@
 'use client';
 
+import { isPastedTextAttachmentName } from '@/utils/attachments.js';
 import { USER_MESSAGE_ATTACHMENT_PREVIEW_REM } from '../constants/attachments.js';
 import { Icon } from '../icons/Icon.js';
+import { formatFileSize } from '../utils/formatFileSize.js';
 import { auiButtonClass } from './lib/buttonClasses.js';
 import { cn } from './lib/cn.js';
 import { Avatar, AvatarFallback, AvatarImage } from './primitives/Avatar.js';
@@ -13,14 +15,20 @@ export type AttachmentCardSize = 'chip' | 'preview';
 
 export type AttachmentCardProps = {
   name: string;
+  /** Shown in place of `name` (e.g. a content snippet for pasted text); `name` stays the tooltip. */
+  label?: string;
   contentType?: string;
   sizeBytes?: number;
   previewSrc?: string;
   isImage?: boolean;
+  /** Overrides the file-extension icon (e.g. artifact chips). */
+  iconName?: string;
   size?: AttachmentCardSize;
   /** When set, constrains image preview and file chip width to this rem size. */
   previewRem?: number;
   onRemove?: () => void;
+  /** Makes a file chip a button that opens the attachment's content in the preview panel. */
+  onOpen?: () => void;
   className?: string;
 };
 
@@ -38,26 +46,23 @@ const FILE_ICON_BY_EXTENSION: Record<string, string> = {
 };
 
 export function getAttachmentFileIconName(name: string): string {
+  if (isPastedTextAttachmentName(name)) return 'square-text';
   const dotIndex = name.lastIndexOf('.');
   const extension = dotIndex > 0 && dotIndex < name.length - 1 ? name.slice(dotIndex + 1).toLowerCase() : undefined;
   return extension == null ? 'file' : (FILE_ICON_BY_EXTENSION[extension] ?? 'file');
 }
 
-function formatFileSize(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  const megabytes = bytes / (1024 * 1024);
-  if (megabytes < 1) return `${(bytes / 1024).toFixed(2)} KB`;
-  return `${megabytes.toFixed(2)} MB`;
-}
-
 export function AttachmentCard({
   name,
+  label,
   sizeBytes,
   previewSrc,
   isImage = false,
+  iconName,
   size = 'chip',
   previewRem,
   onRemove,
+  onOpen,
   className,
 }: AttachmentCardProps) {
   if (size === 'preview' && isImage && previewSrc) {
@@ -79,7 +84,24 @@ export function AttachmentCard({
   }
 
   const imageChip = isImage && previewSrc != null;
-  const fileIcon = getAttachmentFileIconName(name);
+  const fileIcon = iconName ?? getAttachmentFileIconName(name);
+  const metaLabel = isPastedTextAttachmentName(name)
+    ? 'Pasted'
+    : sizeBytes == null
+      ? undefined
+      : formatFileSize(sizeBytes);
+
+  const fileContent = (
+    <>
+      <Icon name={fileIcon} size="1.5rem" className="text-text-secondary shrink-0" />
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <Tooltip content={name} side="top" triggerClassName="min-w-0">
+          <span className="text-text-primary min-w-0 truncate text-sm font-medium">{label ?? name}</span>
+        </Tooltip>
+        {metaLabel != null ? <span className="text-text-secondary truncate text-xs">{metaLabel}</span> : null}
+      </div>
+    </>
+  );
 
   return (
     <div
@@ -104,18 +126,17 @@ export function AttachmentCard({
             <Icon name="file" size="1.5rem" className="text-text-secondary" />
           </AvatarFallback>
         </Avatar>
+      ) : onOpen != null ? (
+        <button
+          type="button"
+          aria-label={`Preview ${name}`}
+          onClick={onOpen}
+          className="flex h-full min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left"
+        >
+          {fileContent}
+        </button>
       ) : (
-        <>
-          <Icon name={fileIcon} size="1.5rem" className="text-text-secondary shrink-0" />
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <Tooltip content={name} side="top" triggerClassName="min-w-0">
-              <span className="text-text-primary min-w-0 truncate text-sm font-medium">{name}</span>
-            </Tooltip>
-            {sizeBytes != null ? (
-              <span className="text-text-secondary truncate text-xs">{formatFileSize(sizeBytes)}</span>
-            ) : null}
-          </div>
-        </>
+        fileContent
       )}
       {onRemove && (
         <button

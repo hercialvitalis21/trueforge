@@ -9,6 +9,7 @@ import type {
 } from '@truefoundry/trueforge-core/core';
 import {
   absolutizeRelativeExecEnv,
+  getOperationMetrics,
   SandboxFileNotFoundError,
   SandboxFileTooLargeError,
   SandboxNotAvailableError,
@@ -49,7 +50,7 @@ import { XferFileInfoSchema, type XferFileInfo } from '../schemas/xferFileInfo.j
 
 const execFileAsync = promisify(execFile);
 
-const DEFAULT_EXEC_TIMEOUT_SECONDS = 60;
+const DEFAULT_EXEC_TIMEOUT_SECONDS = 120;
 const DEFAULT_FILE_MAX_BYTES = 10 * 1024 * 1024;
 /** Cap for isSupported shell/Python probes (not general exec). */
 const SUPPORT_PROBE_TIMEOUT_MS = 5_000;
@@ -227,7 +228,7 @@ export class LocalSandboxProvider implements SandboxProvider {
   private readonly codeModeSocketParentPath: string;
   private readonly support: LocalSandboxSupported;
   private readonly fileMaxBytesForDownload: number;
-  private readonly defaultExecTimeoutSeconds: number;
+  readonly defaultExecTimeoutSeconds: number;
   private srtInitialized = false;
   private readonly logger: Logger;
 
@@ -500,15 +501,76 @@ export class LocalSandboxProvider implements SandboxProvider {
   }
 
   /**
+   * Install/restore `.venv/bin/pip` under SRT. `ensurepip` exits 0 when the pip
+   * package is already in site-packages without recreating launchers, so a zero
+   * exit alone is not proof the launcher exists.
+   */
+  private async bootstrapVenvPip(params: {
+    sandboxRootPath: string;
+    relPython: string;
+    venvPip: string;
+  }): Promise<void> {
+    const { sandboxRootPath, relPython, venvPip } = params;
+    const runEnsurePip = (): Promise<SessionResult> =>
+      runSupervisorSession({
+        sandboxRootPath,
+        platform: this.support.platform,
+        shell: this.support.shell,
+        command: `${shellEscape(relPython)} -m ensurepip --default-pip`,
+        timeoutMs: VENV_PIP_TIMEOUT_MS,
+      });
+
+    const ensurePip = await runEnsurePip();
+    if (ensurePip.protocolError !== undefined || ensurePip.exitCode !== 0 || ensurePip.timedOut) {
+      throw new Error(`Failed to bootstrap pip in sandbox ${SANDBOX_VENV_DIR}: ${sessionFailDetail(ensurePip)}`);
+    }
+    if (existsSync(venvPip)) {
+      return;
+    }
+
+    // Pip left in site-packages (e.g. after --without-pip recreate) makes ensurepip a
+    // no-op. Uninstall via `python -m pip` (works without the launcher), then retry.
+    const uninstall = await runSupervisorSession({
+      sandboxRootPath,
+      platform: this.support.platform,
+      shell: this.support.shell,
+      command: `${shellEscape(relPython)} -m pip uninstall -y pip`,
+      timeoutMs: VENV_PIP_TIMEOUT_MS,
+    });
+    if (uninstall.protocolError !== undefined || uninstall.exitCode !== 0 || uninstall.timedOut) {
+      throw new Error(
+        `Failed to clear stale pip package before restoring sandbox ${SANDBOX_VENV_DIR}/bin/pip: ${sessionFailDetail(uninstall)}`,
+      );
+    }
+
+    const ensurePipAgain = await runEnsurePip();
+    if (ensurePipAgain.protocolError !== undefined || ensurePipAgain.exitCode !== 0 || ensurePipAgain.timedOut) {
+      throw new Error(
+        `Failed to restore pip launcher in sandbox ${SANDBOX_VENV_DIR}: ${sessionFailDetail(ensurePipAgain)}`,
+      );
+    }
+    if (!existsSync(venvPip)) {
+      throw new Error(
+        `Failed to restore pip launcher in sandbox ${SANDBOX_VENV_DIR}: ${join(SANDBOX_VENV_DIR, 'bin', 'pip')} still missing after ensurepip`,
+      );
+    }
+  }
+
+  /**
    * Host `python -m venv` (stdlib only), then sandboxed pip for pydantic.
-   * Idempotent: skip create when `.venv/bin/python` exists; skip pip when import works.
+   * Idempotent: skip create when `.venv/bin/python` exists; skip ensurepip when
+   * `.venv/bin/pip` exists; skip pydantic install when import works.
    */
   private async ensureVenv(sandboxRootPath: string): Promise<void> {
     const venvDir = join(sandboxRootPath, SANDBOX_VENV_DIR);
     const venvPython = join(venvDir, 'bin', 'python');
+    const venvPip = join(venvDir, 'bin', 'pip');
     if (!existsSync(venvPython)) {
       try {
-        await execFileAsync(this.support.python, ['-m', 'venv', venvDir], { timeout: VENV_CREATE_TIMEOUT_MS });
+        // No host-side pip bootstrap: it would run .pth hooks that sandbox commands can plant.
+        await execFileAsync(this.support.python, ['-m', 'venv', '--without-pip', venvDir], {
+          timeout: VENV_CREATE_TIMEOUT_MS,
+        });
       } catch (error) {
         throw new Error(`Failed to create sandbox ${SANDBOX_VENV_DIR}: ${execFileErrorDetail(error)}`, {
           cause: error,
@@ -518,6 +580,15 @@ export class LocalSandboxProvider implements SandboxProvider {
 
     const relPython = join(SANDBOX_VENV_DIR, 'bin', 'python');
     const relPip = join(SANDBOX_VENV_DIR, 'bin', 'pip');
+
+    // Bootstrapping pip inside the sandbox keeps venv startup under SRT. Must run whenever
+    // pip is missing - a --without-pip recreate can leave site-packages (pydantic) intact.
+    // --default-pip installs the unversioned `pip` launcher (venv's default); bare ensurepip
+    // only creates pip3 / pip3.X, so the later `.venv/bin/pip` install would fail.
+    if (!existsSync(venvPip)) {
+      await this.bootstrapVenvPip({ sandboxRootPath, relPython, venvPip });
+    }
+
     const check = await runSupervisorSession({
       sandboxRootPath,
       platform: this.support.platform,
@@ -631,6 +702,9 @@ export class LocalSandboxProvider implements SandboxProvider {
         ...(env === undefined ? {} : { env }),
         timeoutMs: timeoutSeconds * 1000,
       });
+      if (session.timedOut) {
+        getOperationMetrics()?.recordSandboxInterruption({ reason: 'exec_timeout' });
+      }
       if (session.protocolError !== undefined) {
         return { success: false, error: session.protocolError };
       }
@@ -654,7 +728,8 @@ export class LocalSandboxProvider implements SandboxProvider {
       `- Platform: ${this.support.platform}.`,
       `- Commands run under the sandbox shell: ${this.support.shell}.`,
       '- A Python virtualenv lives at .venv. `python` and `pip` on PATH are that environment; packages you `pip install` persist in this sandbox.',
-      '- uploads, skills, and tool-results live in the sandbox working directory.',
+      '- uploads, skills, tool-results, and artifacts live in the sandbox working directory.',
+      '- artifacts is reserved for the platform; the Agent must NOT put its own files there.',
       '- ALL file creation and writes MUST stay within the sandbox working directory.',
       '- The Agent must NOT write outside the working directory (including host home and /tmp).',
     ].join('\n');
@@ -662,7 +737,7 @@ export class LocalSandboxProvider implements SandboxProvider {
 
   // Cwd-relative: SRT cwd is the sandbox root. Init mkdir/ln and the agent prompt must not use
   // host-absolute paths — those contain spaces under macOS Application Support and lose quoting.
-  //   uploads, skills, tool-results, skill_downloader.py, .git-credentials, .venv
+  //   uploads, skills, tool-results, artifacts, skill_downloader.py, artifact_transfer_v1.py, .git-credentials, .venv
   //   mcp-client/mcp_client.py
   getToolResultDumpDir(): string {
     return 'tool-results';
@@ -682,6 +757,14 @@ export class LocalSandboxProvider implements SandboxProvider {
 
   getSkillDownloaderPath(): string {
     return 'skill_downloader.py';
+  }
+
+  getArtifactTransferPath(): string {
+    return 'artifact_transfer_v1.py';
+  }
+
+  getArtifactsDir(): string {
+    return 'artifacts';
   }
 
   async downloadFile(params: { sandboxId: string; path: string }): Promise<Buffer> {

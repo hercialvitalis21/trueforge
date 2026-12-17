@@ -1,26 +1,27 @@
 import { EventType, newEventId, type CompactionTrigger } from '../../events/schema';
 import type { ILLM, LLMCreateParams } from '../../llm/ILLM';
 import { getOperationMetrics } from '../../observability/operationMetrics';
-import type { AgentDefinition } from '../../runtime/AgentDefinition';
-import type { ContextMessage } from '../../runtime/AgentThread.types';
+import type { AgentModel } from '../../runtime/AgentModel';
+import type { ContextMessage, ModelResolution } from '../../runtime/AgentThread.types';
 import { internalSystemMessage, isInternalSystemMessage, isLLMContextMessage } from '../../runtime/contextUtils';
 import type { AgentCapability } from '../AgentCapability';
 import type {
   AgentContextProcessorOutput,
   AgentThreadExecutionContext,
   PreLLMAgentContextProcessor,
+  PreModelSwitchContextProcessor,
 } from '../AgentContextProcessor';
 
 export const DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS = 50 * 1000;
 export const DEFAULT_CONTEXT_COMPACTION_RATIO = 0.8;
 
 export function resolveCompactionThresholdTokens(input: {
-  configuredThresholdTokens: number | undefined;
+  compactionThresholdTokens: number | undefined;
   modelContextLength: number | undefined;
-  modelParams: AgentDefinition['modelParams'];
+  modelParams: AgentModel['params'];
 }): number {
-  if (input.configuredThresholdTokens !== undefined) {
-    return input.configuredThresholdTokens;
+  if (input.compactionThresholdTokens !== undefined) {
+    return input.compactionThresholdTokens;
   }
   if (input.modelContextLength !== undefined) {
     const ratioThreshold = Math.floor(input.modelContextLength * DEFAULT_CONTEXT_COMPACTION_RATIO);
@@ -181,27 +182,49 @@ function createSummarizationCandidate(context: ContextMessage[]) {
   return candidate;
 }
 
-export class ContextCompaction implements PreLLMAgentContextProcessor {
-  private modelClient: ILLM;
-  private compactionThresholdTokens: number;
+export class ContextCompaction implements PreLLMAgentContextProcessor, PreModelSwitchContextProcessor {
+  private compactionThresholdTokens: number | undefined;
 
-  constructor(input: { modelClient: ILLM; compactionThresholdTokens: number }) {
-    this.modelClient = input.modelClient;
+  constructor(input: { compactionThresholdTokens: number | undefined }) {
     this.compactionThresholdTokens = input.compactionThresholdTokens;
   }
 
-  async *processPreLLM(
+  processPreLLM(
     execution: Readonly<AgentThreadExecutionContext>,
   ): AsyncGenerator<AgentContextProcessorOutput, void, unknown> {
+    return this.compact({ execution, resolveSummarizer: () => Promise.resolve(execution) });
+  }
+
+  /** The threshold is the incoming model's, but the summary runs where the whole context fits: the previous model. */
+  processPreModelSwitch(
+    execution: Readonly<AgentThreadExecutionContext>,
+    resolvePreviousModel: () => Promise<ModelResolution>,
+  ): AsyncGenerator<AgentContextProcessorOutput, void, unknown> {
+    return this.compact({ execution, resolveSummarizer: resolvePreviousModel });
+  }
+
+  /** Compacts when the context no longer fits under `execution.model`'s threshold, summarising on the resolved model. */
+  private async *compact({
+    execution,
+    resolveSummarizer,
+  }: {
+    execution: Readonly<AgentThreadExecutionContext>;
+    resolveSummarizer: () => Promise<ModelResolution>;
+  }): AsyncGenerator<AgentContextProcessorOutput, void, unknown> {
+    const thresholdTokens = resolveCompactionThresholdTokens({
+      compactionThresholdTokens: this.compactionThresholdTokens,
+      modelContextLength: execution.model.properties?.contextLength,
+      modelParams: execution.model.params,
+    });
     const contextTokens = execution.currentContextUsage.prompt_tokens + execution.currentContextUsage.completion_tokens;
-    if (contextTokens + PROMPT_TOKENS < this.compactionThresholdTokens) {
+    if (contextTokens + PROMPT_TOKENS < thresholdTokens) {
       return;
     }
 
     const trigger: CompactionTrigger = {
       type: 'context_threshold_exceeded',
       context_tokens: Math.ceil(contextTokens),
-      threshold_tokens: this.compactionThresholdTokens,
+      threshold_tokens: thresholdTokens,
     };
 
     yield {
@@ -220,11 +243,16 @@ export class ContextCompaction implements PreLLMAgentContextProcessor {
       stream: false,
     };
 
+    const summarizer = await resolveSummarizer();
     const startedAtMs = Date.now();
     let response: Awaited<ReturnType<ILLM['createNonStream']>>;
     try {
-      response = await this.modelClient.createNonStream(body, {
-        metadata: { 'tfg.compaction': 'true' },
+      response = await summarizer.model.client.createNonStream(body, {
+        metadata: {
+          'tfg.thread_id': execution.threadId,
+          'tfg.usage_reason': 'compaction',
+          ...(summarizer.autoRouted ? { 'tfg.model_type': 'auto' } : {}),
+        },
       });
     } catch (error) {
       getOperationMetrics()?.recordHarnessLimit({ limit: 'context_compaction_error' });
@@ -250,8 +278,9 @@ export class ContextCompaction implements PreLLMAgentContextProcessor {
       reason: 'compaction',
       context: context,
       current_context_usage: {
-        // Approximate post-compaction budget; omits tool-definition tokens and refreshes on the next LLM call.
-        prompt_tokens: response.usage.input_tokens + CONTINUATION_MESSAGE_TOKENS,
+        // Approximate post-compaction budget (the summary we wrote, not the history it read); omits tool-definition
+        // tokens and refreshes on the next LLM call.
+        prompt_tokens: response.usage.output_tokens + CONTINUATION_MESSAGE_TOKENS,
         completion_tokens: 0,
       },
       usage: response.usage,
@@ -264,21 +293,11 @@ export interface ContextCompactionSettings {
 }
 
 export function contextCompaction(options: {
-  definition: AgentDefinition;
   settings?: ContextCompactionSettings | undefined;
   compactionThresholdTokens?: number | undefined;
 }): AgentCapability {
-  const threshold = resolveCompactionThresholdTokens({
-    configuredThresholdTokens: options.compactionThresholdTokens ?? options.settings?.compactionThresholdTokens,
-    modelContextLength: options.definition.modelProperties?.contextLength,
-    modelParams: options.definition.modelParams,
+  const compaction = new ContextCompaction({
+    compactionThresholdTokens: options.compactionThresholdTokens ?? options.settings?.compactionThresholdTokens,
   });
-  return {
-    preLLMProcessors: [
-      new ContextCompaction({
-        modelClient: options.definition.modelClient,
-        compactionThresholdTokens: threshold,
-      }),
-    ],
-  };
+  return { preLLMProcessors: [compaction], preModelSwitchProcessors: [compaction] };
 }

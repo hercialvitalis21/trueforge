@@ -28,6 +28,26 @@ describe('FilePreviewPanel', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it('renders svg in a script-free sandboxed frame without an object url', () => {
+    render(
+      <FilePreviewPanel
+        name="diagram.svg"
+        placement="side"
+        view={{ status: 'svg', text: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' }}
+        onClose={vi.fn()}
+        onDownload={vi.fn()}
+      />,
+    );
+
+    const frame = screen.getByTitle('diagram.svg');
+    expect(frame.tagName).toBe('IFRAME');
+    expect(frame).toHaveAttribute('sandbox', '');
+    expect(frame.getAttribute('sandbox')).not.toContain('allow-scripts');
+    expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin');
+    expect(frame).toHaveAttribute('srcdoc', '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    expect(frame).not.toHaveAttribute('src');
+  });
+
   it('shows an image from the object url and downloads from the header', () => {
     const onDownload = vi.fn();
     render(
@@ -50,9 +70,8 @@ describe('FilePreviewPanel', () => {
     expect(onDownload).toHaveBeenCalledOnce();
   });
 
-  it('offers retry when the file failed to load and closes on Escape', () => {
+  it('shows a load error and closes on Escape', () => {
     const onClose = vi.fn();
-    const onRetry = vi.fn();
     render(
       <FilePreviewPanel
         name="report.txt"
@@ -60,15 +79,44 @@ describe('FilePreviewPanel', () => {
         view={{ status: 'error', message: "Couldn't load a preview of this file." }}
         onClose={onClose}
         onDownload={vi.fn()}
-        onRetry={onRetry}
       />,
     );
 
     expect(screen.getByText("Couldn't load a preview of this file.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(onRetry).toHaveBeenCalledOnce();
     fireEvent.keyDown(screen.getByRole('complementary', { name: 'Preview of report.txt' }), { key: 'Escape' });
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('reloads from the header', () => {
+    const onReload = vi.fn();
+    render(
+      <FilePreviewPanel
+        name="report.txt"
+        placement="side"
+        view={{ status: 'text', text: 'draft' }}
+        onClose={vi.fn()}
+        onDownload={vi.fn()}
+        onReload={onReload}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload preview' }));
+    expect(onReload).toHaveBeenCalledOnce();
+  });
+
+  it('renders a host-owned share control in the header', () => {
+    render(
+      <FilePreviewPanel
+        name="report.txt"
+        placement="side"
+        view={{ status: 'text', text: 'draft' }}
+        onClose={vi.fn()}
+        onDownload={vi.fn()}
+        shareControl={<button type="button" aria-label="Share report.txt" />}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Share report.txt' })).toBeInTheDocument();
   });
 
   it('widens the side pane from the resize handle', () => {
@@ -135,12 +183,89 @@ describe('FilePreviewPanel', () => {
     expect(panel).not.toHaveClass('fixed');
     expect(screen.queryByRole('separator', { name: 'Resize preview' })).not.toBeInTheDocument();
 
-    fireEvent.keyDown(panel, { key: 'Escape' });
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    panel.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(true);
     expect(onExitFullPage).toHaveBeenCalledOnce();
     expect(onClose).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Exit full page' }));
     expect(onExitFullPage).toHaveBeenCalledTimes(2);
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onExitFullPage).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows the folder files beside a hint, with no download or reload until a file is open', () => {
+    render(
+      <FilePreviewPanel
+        name="Site"
+        placement="side"
+        view={{ status: 'loading' }}
+        onClose={vi.fn()}
+        onDownload={vi.fn()}
+        onReload={vi.fn()}
+        folder={{ browser: <div>file tree</div>, fileOpen: false }}
+      />,
+    );
+
+    expect(screen.getByText('file tree')).toBeVisible();
+    expect(screen.getByText('Select a file to preview')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /^Download/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reload preview' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('keeps the file list on the left of the open file while minimized', () => {
+    render(
+      <FilePreviewPanel
+        name="Site/index.html"
+        placement="side"
+        view={{ status: 'html', text: '<h1>Home</h1>' }}
+        onClose={vi.fn()}
+        onDownload={vi.fn()}
+        onReload={vi.fn()}
+        folder={{ browser: <div>file tree</div>, fileOpen: true }}
+      />,
+    );
+
+    const tree = screen.getByText('file tree');
+    const frame = screen.getByTitle('Site/index.html');
+    expect(tree).toBeVisible();
+    expect(frame).toHaveAttribute('srcdoc', '<h1>Home</h1>');
+    expect(tree.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText('Select a file to preview')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download Site/index.html' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reload preview' })).toBeInTheDocument();
+  });
+
+  it('hides the file list when maximized on an open file, but not before one is picked', () => {
+    const { rerender } = render(
+      <FilePreviewPanel
+        name="Site/index.html"
+        placement="full"
+        view={{ status: 'html', text: '<h1>Home</h1>' }}
+        onClose={vi.fn()}
+        onDownload={vi.fn()}
+        folder={{ browser: <div>file tree</div>, fileOpen: true }}
+      />,
+    );
+    expect(screen.getByText('file tree')).not.toBeVisible();
+    expect(screen.getByTitle('Site/index.html')).toBeVisible();
+
+    rerender(
+      <FilePreviewPanel
+        name="Site"
+        placement="full"
+        view={{ status: 'loading' }}
+        onClose={vi.fn()}
+        onDownload={vi.fn()}
+        folder={{ browser: <div>file tree</div>, fileOpen: false }}
+      />,
+    );
+    expect(screen.getByText('file tree')).toBeVisible();
   });
 });
 

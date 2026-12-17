@@ -1,5 +1,7 @@
 'use client';
 
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import type { ColumnDef } from '@tanstack/react-table';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 
 import { useTrackAnalytics } from '../../analytics/AnalyticsProvider.js';
@@ -8,9 +10,11 @@ import { useToasterOptional } from '../../containers/ToasterContainer.js';
 import { useCanCreateAgent } from '../../hooks/useCanCreateAgent.js';
 import { useResourcePermissions } from '../../hooks/useResourcePermissions.js';
 import { Icon } from '../../icons/Icon.js';
+import { useServerQueryClient } from '../../server/queryClient.js';
+import { queryKeys } from '../../server/queryKeys.js';
 import { useSandboxEnvironmentServer } from '../../server/ServerContext.js';
 import { useOptionalShellMode } from '../../server/ShellModeContext.js';
-import type { SandboxEnvironment } from '../../server/types.js';
+import type { ListResult, SandboxEnvironment } from '../../server/types.js';
 import {
   ENVIRONMENT_SHARE_CHANGE_EVENT,
   readEnvironmentShareSearch,
@@ -25,20 +29,13 @@ import { PageHeader } from '../PageHeader.js';
 import { Badge } from '../primitives/Badge.js';
 import { Button } from '../primitives/Button.js';
 import ConfirmDeleteDialog from '../primitives/ConfirmDeleteDialog.js';
-import { DropdownMenu, DropdownMenuItem } from '../primitives/DropdownMenu.js';
+import { DataTable } from '../primitives/DataTable.js';
+import { DropdownMenu } from '../primitives/DropdownMenu.js';
 import SearchInput from '../primitives/SearchInput.js';
 import { Skeleton } from '../primitives/Skeleton.js';
-import {
-  DEFAULT_TABLE_PAGE_SIZE,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-  TableTokenPagination,
-} from '../primitives/Table.js';
+import { DEFAULT_TABLE_PAGE_SIZE, TableTokenPagination } from '../primitives/Table.js';
 import { Tooltip } from '../primitives/Tooltip.js';
+import { RowActionItem } from '../RowActionItem.js';
 import { formatNetworkingSummary, formatResourcesSummary, isReservedEnvironmentName } from './environmentDisplay.js';
 import { EnvironmentFormDrawer } from './EnvironmentFormDrawer.js';
 import { EnvironmentStatusBadge } from './EnvironmentStatusBadge.js';
@@ -47,9 +44,14 @@ type DrawerState = { kind: 'closed' } | { kind: 'create' } | { kind: 'edit'; env
 
 const ENVIRONMENTS_PAGE_SIZE_OPTIONS = [10, 25] as const;
 export const PENDING_ENVIRONMENTS_POLL_INTERVAL_MS = 10_000;
+const EMPTY_ENVIRONMENTS: SandboxEnvironment[] = [];
 
 function clampPageSize(size: number): number {
   return Math.min(Math.max(size, 1), 25);
+}
+
+function nonEmptyToken(token: string | undefined): string | undefined {
+  return token === undefined || token === '' ? undefined : token;
 }
 
 /**
@@ -106,96 +108,74 @@ function environmentRowActionReasons({
   };
 }
 
-/** A row action that stays visible when unavailable, greyed out and explaining itself on hover. */
-function EnvironmentActionItem({
-  label,
-  icon,
-  reason,
-  className,
-  onClick,
-}: {
-  label: string;
-  icon: string;
-  /** Why the action is unavailable; when set the item is disabled and shows this on hover. */
-  reason: string | undefined;
-  className?: string;
-  onClick: () => void;
-}) {
-  const item = (
-    <DropdownMenuItem className={cn('whitespace-nowrap', className)} disabled={reason !== undefined} onClick={onClick}>
-      <Icon name={icon} className="size-3.5" />
-      {label}
-    </DropdownMenuItem>
-  );
-  // The tooltip hangs off a wrapping span: a disabled item takes no mouse events of its own.
-  return reason === undefined ? (
-    item
-  ) : (
-    <Tooltip content={reason} side="left" className="max-w-xs whitespace-normal text-left" interactive={false}>
-      <span className="block w-full">{item}</span>
-    </Tooltip>
-  );
-}
+export type EnvironmentsPageProps = {
+  /** When true, render as a Settings section (no full-page chrome). */
+  embedded?: boolean;
+};
 
-export type EnvironmentsPageProps = Record<string, never>;
-
-export function EnvironmentsPage(_props: EnvironmentsPageProps) {
+export function EnvironmentsPage({ embedded = false }: EnvironmentsPageProps) {
   const environmentServer = useSandboxEnvironmentServer();
+  const queryClient = useServerQueryClient();
   const shell = useOptionalShellMode();
   const toaster = useToasterOptional();
   const track = useTrackAnalytics();
   const { canCreateSandboxEnvironment, loading: createPermissionLoading } = useCanCreateAgent();
 
-  const [environments, setEnvironments] = useState<SandboxEnvironment[]>([]);
-  const { allows } = useResourcePermissions({
-    resourceType: 'sandbox_environment',
-    resourceIds: environments.map(environment => environment.id),
-  });
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [nameQuery, setNameQuery] = useState(() => readEnvironmentShareSearch(window.location.search).q ?? '');
   // Stay closed until tenant CREATE is known — do not open from envIsNew on first paint.
   const [drawer, setDrawer] = useState<DrawerState>({ kind: 'closed' });
   const [pendingDelete, setPendingDelete] = useState<SandboxEnvironment | null>(null);
   const [pageSize, setPageSize] = useState(() => clampPageSize(DEFAULT_TABLE_PAGE_SIZE));
-  const [pageToken, setPageToken] = useState<string | undefined>(undefined);
-  const [nextPageToken, setNextPageToken] = useState<string | undefined>(undefined);
-  const [previousPageToken, setPreviousPageToken] = useState<string | undefined>(undefined);
-  const loadGenRef = useRef(0);
+  const pageScope = JSON.stringify([pageSize]);
+  const [pageCursor, setPageCursor] = useState<{ scope: string; token: string | undefined }>(() => ({
+    scope: pageScope,
+    token: undefined,
+  }));
+  if (pageCursor.scope !== pageScope) {
+    setPageCursor({ scope: pageScope, token: undefined });
+  }
+  const pageToken = pageCursor.scope === pageScope ? pageCursor.token : undefined;
   const didConsumeIsNewRef = useRef(false);
   const wasSettingsOpenRef = useRef(shell?.settingsOpen ?? false);
   const settingsOpen = shell?.settingsOpen ?? false;
 
-  const loadEnvironments = useCallback(
-    async ({ token, size, silent = false }: { token: string | undefined; size: number; silent?: boolean }) => {
-      const gen = ++loadGenRef.current;
-      if (!silent) {
-        setLoading(true);
-        setError(null);
-      }
-      try {
-        const page = await environmentServer.listEnvironments({
-          limit: clampPageSize(size),
-          ...(token === undefined || token === '' ? {} : { pageToken: token }),
-        });
-        if (gen !== loadGenRef.current) return;
-        setEnvironments(page.data);
-        setNextPageToken(page.nextPageToken);
-        setPreviousPageToken(page.previousPageToken);
-      } catch (caught) {
-        if (gen !== loadGenRef.current) return;
-        if (!silent) {
-          setError(getErrorMessage(caught, 'Check your connection and try again.'));
-          setEnvironments([]);
-          setNextPageToken(undefined);
-          setPreviousPageToken(undefined);
-        }
-      } finally {
-        if (gen === loadGenRef.current && !silent) setLoading(false);
-      }
-    },
-    [environmentServer],
+  const listParams = useMemo(
+    () => ({
+      limit: pageSize,
+      ...(pageToken === undefined ? {} : { pageToken }),
+    }),
+    [pageSize, pageToken],
   );
+  const listQueryKey = useMemo(() => queryKeys.environments.list(listParams), [listParams]);
+  const listQuery = useQuery(
+    {
+      queryKey: listQueryKey,
+      queryFn: () => environmentServer.listEnvironments(listParams),
+      placeholderData: keepPreviousData,
+    },
+    queryClient,
+  );
+
+  const environments = listQuery.data?.data ?? EMPTY_ENVIRONMENTS;
+  const listSettled = !listQuery.isPlaceholderData;
+  const nextPageToken = listSettled ? nonEmptyToken(listQuery.data?.nextPageToken) : undefined;
+  const previousPageToken = listSettled ? nonEmptyToken(listQuery.data?.previousPageToken) : undefined;
+  const loading = listQuery.isPending || listQuery.isPlaceholderData;
+  const error =
+    listQuery.error != null && environments.length === 0
+      ? getErrorMessage(listQuery.error, 'Check your connection and try again.')
+      : null;
+  const { refetch: refetchEnvironments } = listQuery;
+
+  const { allows } = useResourcePermissions({
+    resourceType: 'sandbox_environment',
+    resourceIds: environments.map(environment => environment.id),
+  });
+
+  const invalidateEnvironmentQueries = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
+    shell?.invalidateEnvironmentsList();
+  }, [queryClient, shell]);
 
   useEffect(() => {
     replaceEnvironmentShareSearch({
@@ -204,15 +184,11 @@ export function EnvironmentsPage(_props: EnvironmentsPageProps) {
   }, [nameQuery]);
 
   useEffect(() => {
-    void loadEnvironments({ token: pageToken, size: pageSize });
-  }, [loadEnvironments, pageSize, pageToken]);
-
-  useEffect(() => {
     if (wasSettingsOpenRef.current && !settingsOpen) {
-      void loadEnvironments({ token: pageToken, size: pageSize });
+      void refetchEnvironments();
     }
     wasSettingsOpenRef.current = settingsOpen;
-  }, [settingsOpen, loadEnvironments, pageToken, pageSize]);
+  }, [settingsOpen, refetchEnvironments]);
 
   // Poll individual pending environments using single-environment get API
   useEffect(() => {
@@ -227,12 +203,16 @@ export function EnvironmentsPage(_props: EnvironmentsPageProps) {
         const resolved = updates.filter((u): u is SandboxEnvironment => u != null);
         if (resolved.length === 0) return;
 
-        setEnvironments(prev =>
-          prev.map(item => {
-            const updated = resolved.find(u => u.name === item.name);
-            return updated ?? item;
-          }),
-        );
+        queryClient.setQueryData(listQueryKey, (current: ListResult<SandboxEnvironment> | undefined) => {
+          if (current == null) return current;
+          return {
+            ...current,
+            data: current.data.map(item => {
+              const updated = resolved.find(u => u.name === item.name);
+              return updated ?? item;
+            }),
+          };
+        });
         // Pending envs becoming ready (or failed) must refresh still-mounted pickers.
         if (resolved.some(u => u.status !== 'pending')) {
           shell?.invalidateEnvironmentsList();
@@ -243,7 +223,7 @@ export function EnvironmentsPage(_props: EnvironmentsPageProps) {
     }, PENDING_ENVIRONMENTS_POLL_INTERVAL_MS);
 
     return () => window.clearInterval(intervalId);
-  }, [environments, environmentServer, shell]);
+  }, [environments, environmentServer, listQueryKey, queryClient, shell]);
 
   // Wait for tenant CREATE before honoring envIsNew; close create if CREATE is denied.
   useEffect(() => {
@@ -294,6 +274,7 @@ export function EnvironmentsPage(_props: EnvironmentsPageProps) {
     (isReservedEnvironmentName(drawer.environment.name) || !allows(drawer.environment.id, 'MANAGE'));
 
   const hasPageNav = nextPageToken != null || previousPageToken != null || environments.length > 0;
+  const showSkeleton = loading && environments.length === 0;
 
   const openCreate = () => {
     if (!canCreateSandboxEnvironment) return;
@@ -311,9 +292,8 @@ export function EnvironmentsPage(_props: EnvironmentsPageProps) {
         environment_id: target.id,
       });
       toaster?.showSuccess({ title: 'Environment deleted' });
-      setPageToken(undefined);
-      shell?.invalidateEnvironmentsList();
-      void loadEnvironments({ token: undefined, size: pageSize });
+      setPageCursor({ scope: pageScope, token: undefined });
+      invalidateEnvironmentQueries();
     } catch (caught) {
       toaster?.showError(caught);
     }
@@ -323,41 +303,216 @@ export function EnvironmentsPage(_props: EnvironmentsPageProps) {
     try {
       await change();
       toaster?.showSuccess({ title });
-      shell?.invalidateEnvironmentsList();
-      void loadEnvironments({ token: pageToken, size: pageSize });
+      invalidateEnvironmentQueries();
     } catch (caught) {
       toaster?.showError(caught);
     }
   };
 
-  return (
-    <div className="flex h-full min-h-0 flex-col bg-primary-bg">
-      <PageHeader
-        title="Environments"
-        end={
-          <>
-            <div className="w-64">
-              <SearchInput query={nameQuery} setQuery={setNameQuery} placeholder="Search environments by name" />
-            </div>
-            <Tooltip
-              content={
-                canCreateSandboxEnvironment || createPermissionLoading
-                  ? undefined
-                  : 'Only admins can create sandbox environments'
-              }
-            >
-              <span className="inline-flex">
-                <Button.Primary type="button" onClick={openCreate} disabled={!canCreateSandboxEnvironment}>
-                  <Icon name="plus" className="size-3.5" />
-                  New Environment
-                </Button.Primary>
-              </span>
-            </Tooltip>
-          </>
+  const headerActions = (
+    <>
+      <div className={cn(embedded ? 'min-w-0 flex-1 sm:max-w-64' : 'w-64')}>
+        <SearchInput query={nameQuery} setQuery={setNameQuery} placeholder="Search environments by name" />
+      </div>
+      <Tooltip
+        content={
+          canCreateSandboxEnvironment || createPermissionLoading
+            ? undefined
+            : 'Only admins can create sandbox environments'
         }
-      />
+      >
+        <span className="inline-flex shrink-0">
+          <Button.Primary type="button" onClick={openCreate} disabled={!canCreateSandboxEnvironment}>
+            <Icon name="plus" className="size-3.5" />
+            New Environment
+          </Button.Primary>
+        </span>
+      </Tooltip>
+    </>
+  );
 
-      <div className={cn('min-h-0 flex-1 overflow-auto px-4 py-4', error != null ? 'flex flex-col' : undefined)}>
+  const columns: ColumnDef<SandboxEnvironment>[] = [
+    {
+      accessorKey: 'name',
+      header: 'Name',
+      sortingFn: 'alphanumeric',
+      sortDescFirst: false,
+      cell: ({ row }) => {
+        const env = row.original;
+        return (
+          <div className="flex flex-col gap-0.5">
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="truncate font-medium text-text-primary">{env.name}</span>
+              {env.isDefault ? (
+                <Tooltip
+                  content="Agents that do not pick an environment run in this one."
+                  className="max-w-xs whitespace-normal text-left"
+                  triggerClassName="shrink-0"
+                >
+                  <Badge variant="info" shape="pill">
+                    Default
+                  </Badge>
+                </Tooltip>
+              ) : null}
+            </span>
+            {env.description.length > 0 ? (
+              <Tooltip
+                content={env.description}
+                className="max-w-sm whitespace-normal text-left"
+                triggerClassName="block min-w-0 w-full max-w-full"
+              >
+                <span className="block truncate text-xs text-text-secondary">{env.description}</span>
+              </Tooltip>
+            ) : null}
+          </div>
+        );
+      },
+    },
+    {
+      id: 'availability',
+      accessorFn: env => env.enabled,
+      header: 'Availability',
+      sortingFn: 'basic',
+      sortDescFirst: false,
+      cell: ({ row }) => (
+        <Badge variant={row.original.enabled ? 'success' : 'outline'} shape="pill" dot>
+          {row.original.enabled ? 'Enabled' : 'Disabled'}
+        </Badge>
+      ),
+    },
+    {
+      accessorKey: 'status',
+      header: 'Build Status',
+      sortingFn: 'alphanumeric',
+      sortDescFirst: false,
+      // Status tooltip can include a copy control; don't open edit on that click.
+      meta: { cellStopPropagation: true },
+      cell: ({ row }) => (
+        <EnvironmentStatusBadge status={row.original.status} statusReason={row.original.statusReason} />
+      ),
+    },
+    {
+      id: 'resources',
+      header: 'Resources',
+      enableSorting: false,
+      meta: { cellClassName: 'text-sm text-text-secondary' },
+      cell: ({ row }) => formatResourcesSummary(row.original.manifest.resources),
+    },
+    {
+      id: 'networking',
+      header: 'Networking',
+      enableSorting: false,
+      meta: { cellClassName: 'text-sm text-text-secondary' },
+      cell: ({ row }) => formatNetworkingSummary(row.original.manifest.networking),
+    },
+    {
+      id: 'updatedAt',
+      accessorFn: env => new Date(env.updatedAt),
+      header: 'Updated',
+      sortingFn: 'datetime',
+      sortDescFirst: false,
+      meta: { cellClassName: 'text-sm text-text-secondary' },
+      cell: ({ row }) => formatRelativeTime(row.original.updatedAt),
+    },
+    {
+      id: 'actions',
+      header: '',
+      enableSorting: false,
+      enableResizing: false,
+      // Swallow here, not on the trigger: the trigger's own click must reach
+      // the menu wrapper, and portal menu items still bubble through React.
+      meta: { cellStopPropagation: true },
+      cell: ({ row }) => {
+        const env = row.original;
+        const actions = environmentRowActionReasons({
+          environment: env,
+          canManage: allows(env.id, 'MANAGE'),
+          canDelete: allows(env.id, 'DELETE'),
+          canSetDefault: canCreateSandboxEnvironment,
+        });
+        return (
+          <DropdownMenu
+            align="end"
+            className="min-w-48"
+            trigger={
+              <button
+                type="button"
+                className={auiButtonClass({ variant: 'ghost', size: 'icon' })}
+                aria-label={`Actions for ${env.name}`}
+              >
+                <Icon name="ellipsis-vertical" className="size-3.5" />
+              </button>
+            }
+          >
+            <RowActionItem
+              label="Edit"
+              icon="pencil"
+              reason={actions.edit}
+              onClick={() => setDrawer({ kind: 'edit', environment: env })}
+            />
+            <RowActionItem
+              label="Set as default"
+              icon="check"
+              reason={actions.setDefault}
+              onClick={() =>
+                void applyFlagChange({
+                  change: () => environmentServer.setDefaultEnvironment({ name: env.name }),
+                  title: `“${env.name}” is now the default`,
+                })
+              }
+            />
+            <RowActionItem
+              label={env.enabled ? 'Disable' : 'Enable'}
+              icon={env.enabled ? 'circle-xmark' : 'circle-check'}
+              reason={actions.toggleEnabled}
+              onClick={() =>
+                void applyFlagChange({
+                  change: () =>
+                    environmentServer.setEnvironmentEnabled({
+                      name: env.name,
+                      enabled: !env.enabled,
+                    }),
+                  title: env.enabled ? 'Environment disabled' : 'Environment enabled',
+                })
+              }
+            />
+            <RowActionItem
+              label="Delete"
+              icon="trash"
+              className="text-failure-bg focus-visible:text-failure-bg"
+              reason={actions.delete}
+              onClick={() => setPendingDelete(env)}
+            />
+          </DropdownMenu>
+        );
+      },
+    },
+  ];
+
+  return (
+    <div className={cn('flex h-full min-h-0 flex-col', embedded ? 'bg-transparent' : 'bg-primary-bg')}>
+      {embedded ? (
+        <div className="flex shrink-0 flex-col gap-3 border-b border-border px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-6">
+          <div className="min-w-0">
+            <h3 className="text-xl font-semibold tracking-tight text-text-primary">Environments</h3>
+            <p className="mt-1 text-sm text-text-secondary">
+              Customize sandbox images, resources, and networking for agent runs.
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">{headerActions}</div>
+        </div>
+      ) : (
+        <PageHeader title="Environments" end={headerActions} />
+      )}
+
+      <div
+        className={cn(
+          'flex min-h-0 flex-1 flex-col px-4 py-4',
+          embedded && 'sm:px-6',
+          // Empty / error states scroll on this pane; the table card owns its own overflow.
+          (error != null || showSkeleton || environments.length === 0 || filtered.length === 0) && 'overflow-auto',
+        )}
+      >
         {error != null ? (
           <div role="alert" className="flex flex-1 flex-col items-center justify-center">
             <EmptyScreen
@@ -366,7 +521,7 @@ export function EnvironmentsPage(_props: EnvironmentsPageProps) {
               className="h-auto min-h-0 flex-none py-0"
             />
           </div>
-        ) : loading ? (
+        ) : showSkeleton ? (
           <div className="flex flex-col gap-2" role="status" aria-label="Loading environments">
             {Array.from({ length: 5 }, (_, i) => (
               <Skeleton key={i} className="h-12 w-full rounded-md" />
@@ -389,152 +544,34 @@ export function EnvironmentsPage(_props: EnvironmentsPageProps) {
             className="min-h-full"
           />
         ) : (
-          <div className="overflow-hidden rounded-lg border border-border">
-            <Table className="min-w-240">
-              <TableHeader>
-                <TableRow className="hover:bg-transparent">
-                  <TableHead className="w-96 max-w-96">Name</TableHead>
-                  <TableHead>Availability</TableHead>
-                  <TableHead>Build Status</TableHead>
-                  <TableHead>Resources</TableHead>
-                  <TableHead>Networking</TableHead>
-                  <TableHead>Updated</TableHead>
-                  <TableHead className="w-16" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filtered.map(env => {
-                  const actions = environmentRowActionReasons({
-                    environment: env,
-                    canManage: allows(env.id, 'MANAGE'),
-                    canDelete: allows(env.id, 'DELETE'),
-                    canSetDefault: canCreateSandboxEnvironment,
-                  });
-                  return (
-                    <TableRow
-                      key={env.id}
-                      className="cursor-pointer"
-                      onClick={() => setDrawer({ kind: 'edit', environment: env })}
-                    >
-                      <TableCell className="w-96 max-w-96">
-                        <div className="flex flex-col gap-0.5">
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span className="truncate font-medium text-text-primary">{env.name}</span>
-                            {env.isDefault ? (
-                              <Tooltip
-                                content="Agents that do not pick an environment run in this one."
-                                className="max-w-xs whitespace-normal text-left"
-                                triggerClassName="shrink-0"
-                              >
-                                <Badge variant="info" shape="pill">
-                                  Default
-                                </Badge>
-                              </Tooltip>
-                            ) : null}
-                          </span>
-                          {env.description.length > 0 ? (
-                            <Tooltip
-                              content={env.description}
-                              className="max-w-sm whitespace-normal text-left"
-                              triggerClassName="block min-w-0 w-full max-w-full"
-                            >
-                              <span className="block truncate text-xs text-text-secondary">{env.description}</span>
-                            </Tooltip>
-                          ) : null}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={env.enabled ? 'success' : 'outline'} shape="pill" dot>
-                          {env.enabled ? 'Enabled' : 'Disabled'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <EnvironmentStatusBadge status={env.status} statusReason={env.statusReason} />
-                      </TableCell>
-                      <TableCell className="text-sm text-text-secondary">
-                        {formatResourcesSummary(env.manifest.resources)}
-                      </TableCell>
-                      <TableCell className="text-sm text-text-secondary">
-                        {formatNetworkingSummary(env.manifest.networking)}
-                      </TableCell>
-                      <TableCell className="text-sm text-text-secondary">{formatRelativeTime(env.updatedAt)}</TableCell>
-                      {/* Swallow here, not on the trigger: the trigger's own click must reach
-                          the menu wrapper, and portal menu items still bubble through React. */}
-                      <TableCell onClick={event => event.stopPropagation()}>
-                        <DropdownMenu
-                          align="end"
-                          className="min-w-48"
-                          trigger={
-                            <button
-                              type="button"
-                              className={auiButtonClass({ variant: 'ghost', size: 'icon' })}
-                              aria-label={`Actions for ${env.name}`}
-                            >
-                              <Icon name="ellipsis-vertical" className="size-3.5" />
-                            </button>
-                          }
-                        >
-                          <EnvironmentActionItem
-                            label="Edit"
-                            icon="pencil"
-                            reason={actions.edit}
-                            onClick={() => setDrawer({ kind: 'edit', environment: env })}
-                          />
-                          <EnvironmentActionItem
-                            label="Set as default"
-                            icon="check"
-                            reason={actions.setDefault}
-                            onClick={() =>
-                              void applyFlagChange({
-                                change: () => environmentServer.setDefaultEnvironment({ name: env.name }),
-                                title: `“${env.name}” is now the default`,
-                              })
-                            }
-                          />
-                          <EnvironmentActionItem
-                            label={env.enabled ? 'Disable' : 'Enable'}
-                            icon={env.enabled ? 'circle-xmark' : 'circle-check'}
-                            reason={actions.toggleEnabled}
-                            onClick={() =>
-                              void applyFlagChange({
-                                change: () =>
-                                  environmentServer.setEnvironmentEnabled({
-                                    name: env.name,
-                                    enabled: !env.enabled,
-                                  }),
-                                title: env.enabled ? 'Environment disabled' : 'Environment enabled',
-                              })
-                            }
-                          />
-                          <EnvironmentActionItem
-                            label="Delete"
-                            icon="trash"
-                            className="text-failure-bg focus-visible:text-failure-bg"
-                            reason={actions.delete}
-                            onClick={() => setPendingDelete(env)}
-                          />
-                        </DropdownMenu>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-            {hasPageNav ? (
-              <TableTokenPagination
-                pageSize={pageSize}
-                rowCount={filtered.length}
-                canPrev={previousPageToken != null}
-                canNext={nextPageToken != null}
-                onPrev={() => setPageToken(previousPageToken)}
-                onNext={() => setPageToken(nextPageToken)}
-                pageSizeOptions={ENVIRONMENTS_PAGE_SIZE_OPTIONS}
-                onPageSizeChange={size => {
-                  setPageSize(clampPageSize(size));
-                  setPageToken(undefined);
-                  setPreviousPageToken(undefined);
-                }}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border">
+            <div className="min-h-0 flex-1 overflow-auto">
+              <DataTable
+                columns={columns}
+                data={filtered}
+                getRowId={env => env.id}
+                onRowClick={env => setDrawer({ kind: 'edit', environment: env })}
+                className="min-w-240 bg-card-bg"
               />
+            </div>
+            {hasPageNav ? (
+              <div className="shrink-0 border-t border-border">
+                <TableTokenPagination
+                  pageSize={pageSize}
+                  rowCount={filtered.length}
+                  canPrev={previousPageToken != null}
+                  canNext={nextPageToken != null}
+                  onPrev={() => setPageCursor({ scope: pageScope, token: previousPageToken })}
+                  onNext={() => {
+                    if (nextPageToken == null) return;
+                    setPageCursor({ scope: pageScope, token: nextPageToken });
+                  }}
+                  pageSizeOptions={ENVIRONMENTS_PAGE_SIZE_OPTIONS}
+                  onPageSizeChange={size => {
+                    setPageSize(clampPageSize(size));
+                  }}
+                />
+              </div>
             ) : null}
           </div>
         )}
@@ -548,9 +585,8 @@ export function EnvironmentsPage(_props: EnvironmentsPageProps) {
           if (!open) setDrawer({ kind: 'closed' });
         }}
         onSaved={() => {
-          setPageToken(undefined);
-          shell?.invalidateEnvironmentsList();
-          void loadEnvironments({ token: undefined, size: pageSize });
+          setPageCursor({ scope: pageScope, token: undefined });
+          invalidateEnvironmentQueries();
         }}
       />
 

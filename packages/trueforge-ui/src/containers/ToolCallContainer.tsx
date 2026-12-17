@@ -16,9 +16,12 @@ import { useTrackAnalytics } from '../analytics/AnalyticsProvider.js';
 import { AnalyticsEvents } from '../analytics/events.js';
 import { useSlot } from '../theme/SlotsProvider.js';
 import {
+  isCodeModeGroupPart,
   isParallelToolGroupPart,
   parallelGroupKeyForPart,
+  readCodeModeParents,
   readParallelToolGroups,
+  toolCallGroupKeysForPart,
 } from '../utils/parallelToolGroups.js';
 import { resolveActivityLabel } from '../utils/resolveActivityLabel.js';
 import {
@@ -38,9 +41,11 @@ import {
   parseSandboxResult,
   resolveSubAgentMeta,
   toStatus,
+  toolResultIndicatesError,
 } from '../utils/toolCallParsing.js';
 import { useRegisterApprovalExpand } from './approvalFocus.js';
 import { AssistantLeafPartContainer } from './AssistantLeafPartContainer.js';
+import { CodeModeGroupContainer } from './CodeModeGroupContainer.js';
 import { NestedApprovalBridgeContext, useNestedApprovalBridge } from './nestedApprovalBridge.js';
 import { SandboxToolCallContainer } from './SandboxToolCallContainer.js';
 import { useSessionReplay } from './sessionReplayContext.js';
@@ -53,12 +58,13 @@ function NestedSubAgentAssistantMessage() {
   const StepTreeItem = useSlot('StepTreeItem');
   const parts = useAuiState(s => s.message.parts);
   const parallelToolGroups = useAuiState(s => readParallelToolGroups(s.message.metadata.custom));
+  const codeModeParents = useAuiState(s => readCodeModeParents(s.message.metadata.custom));
 
-  // Sub-agent messages have no outer "agent steps" group, so only parallel tool calls are grouped here; every
-  // other part renders on its own.
+  // Sub-agent messages have no outer "agent steps" group, so only parallel tool calls and the calls a sandbox
+  // script made are grouped here; every other part renders on its own.
   const groupBy = (part: PartState): readonly `group-${string}`[] | null => {
-    const parallelKey = parallelGroupKeyForPart({ part, parts, parallelToolGroups });
-    return parallelKey != null ? [parallelKey] : null;
+    const keys = toolCallGroupKeysForPart({ part, parts, parallelToolGroups, codeModeParents });
+    return keys.length > 0 ? keys : null;
   };
 
   return (
@@ -75,6 +81,15 @@ function NestedSubAgentAssistantMessage() {
                     </StepTreeItem>
                   );
                 }
+                if (isCodeModeGroupPart(part)) {
+                  const codeModeGroup = <CodeModeGroupContainer>{children}</CodeModeGroupContainer>;
+                  // Inside a parallel group the group's own tree already gives this row its branch.
+                  const execPart = parts[part.indices[0] ?? -1];
+                  const isInParallelGroup =
+                    execPart != null &&
+                    parallelGroupKeyForPart({ part: execPart, parts, parallelToolGroups, codeModeParents }) != null;
+                  return isInParallelGroup ? codeModeGroup : <StepTreeItem>{codeModeGroup}</StepTreeItem>;
+                }
                 if (
                   part.type === 'text' ||
                   part.type === 'reasoning' ||
@@ -83,9 +98,9 @@ function NestedSubAgentAssistantMessage() {
                   part.type === 'data'
                 ) {
                   const leaf = <AssistantLeafPartContainer part={part} />;
-                  // Calls inside a parallel group already get a branch from the group's own tree, so only
-                  // top-level steps are wrapped here; wrapping both would draw a double connector.
-                  if (parallelGroupKeyForPart({ part, parts, parallelToolGroups }) != null) {
+                  // Calls inside a parallel or Code Mode group already get a branch from the group's own tree, so
+                  // only top-level steps are wrapped here; wrapping both would draw a double connector.
+                  if (toolCallGroupKeysForPart({ part, parts, parallelToolGroups, codeModeParents }).length > 0) {
                     return leaf;
                   }
                   // Tool calls and compaction are steps and get a branch; text, reasoning prose and images are
@@ -111,8 +126,8 @@ function ToolApprovalSlot({ part }: { part: ToolCallMessagePartProps }) {
   const track = useTrackAnalytics();
   const approval = part.approval;
   if (approval == null) return null;
-  const supportsSessionPolicy =
-    pendingApprovals.find(pending => pending.approvalId === approval.id)?.policyTarget != null;
+  const pendingApproval = pendingApprovals.find(pending => pending.approvalId === approval.id);
+  const supportsSessionPolicy = pendingApproval?.policyTarget != null;
 
   const onRespond = async (response: Parameters<typeof respondToApproval>[0]) => {
     track(AnalyticsEvents.Tool.APPROVAL_RESOLVED, {
@@ -134,6 +149,7 @@ function ToolApprovalSlot({ part }: { part: ToolCallMessagePartProps }) {
       toolName={part.toolName}
       argsText={part.argsText}
       supportsSessionPolicy={supportsSessionPolicy}
+      expiresAt={pendingApproval?.expiresAt}
       onRespond={onRespond}
     />
   );
@@ -182,7 +198,7 @@ export const ToolCallContainer: ToolCallMessagePartComponent = part => {
   const showApproval = isRequiresAction && hasPendingToolApproval(part.approval);
 
   const durationText = elapsedMs === undefined ? undefined : formatDuration(elapsedMs);
-  const status = toStatus(part.status?.type);
+  const status = part.isError === true || toolResultIndicatesError(part.result) ? 'error' : toStatus(part.status?.type);
   const onToggle = () => setExpanded(prev => !prev);
   const expandSubAgent = useCallback(() => setExpanded(true), []);
   useRegisterApprovalExpand(isSubAgent ? part.toolCallId : '', expandSubAgent);
@@ -207,6 +223,7 @@ export const ToolCallContainer: ToolCallMessagePartComponent = part => {
           ]}
           onSubmit={() => {}}
           readOnly
+          className="mb-2"
         />
       );
     }
@@ -306,6 +323,7 @@ export const ToolCallContainer: ToolCallMessagePartComponent = part => {
           icon="mcp-server"
           expanded={expanded}
           onToggle={onToggle}
+          status={status}
           awaiting={status === 'running'}
           awaitingText={durationText ?? 'Awaiting Response…'}
           showResponseLine={status !== 'running' && !!resultDisplay.data}
@@ -329,6 +347,7 @@ export const ToolCallContainer: ToolCallMessagePartComponent = part => {
         icon="mcp-server"
         expanded={expanded}
         onToggle={onToggle}
+        status={status}
         awaiting={status === 'running'}
         awaitingText={durationText ?? 'Awaiting Response…'}
         showResponseLine={status !== 'running' && resultDisplay.data !== undefined}
@@ -352,6 +371,7 @@ export const ToolCallContainer: ToolCallMessagePartComponent = part => {
       toolName={part.toolName}
       expanded={expanded}
       onToggle={onToggle}
+      status={status}
       awaiting={status === 'running'}
       awaitingText={durationText ?? 'Awaiting Response…'}
       showResponseLine={status !== 'running' && resultDisplay.data !== undefined}

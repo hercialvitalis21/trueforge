@@ -8,7 +8,7 @@ import { readSandboxEnvironmentName, sandboxWithEnvironmentName } from '../../se
 import { useServerCapabilities } from '../../server/ServerContext.js';
 import { useOptionalShellMode } from '../../server/ShellModeContext.js';
 import type { AgentCompactionConfig, AgentRuntimeConfig } from '../../server/types.js';
-import { environmentUnavailableReason } from '../environments/environmentDisplay.js';
+import { ENVIRONMENT_LOCKED_HINT, environmentUnavailableReason } from '../environments/environmentDisplay.js';
 import { useSandboxEnvironments } from '../environments/useSandboxEnvironments.js';
 import { cn } from '../lib/cn.js';
 import { auiInputClass } from '../lib/inputClasses.js';
@@ -16,6 +16,8 @@ import { PopoverSelect } from '../primitives/PopoverSelect.js';
 import { Switch } from '../primitives/Switch.js';
 import { Tooltip } from '../primitives/Tooltip.js';
 import {
+  ARTIFACTS_UNAVAILABLE_HINT,
+  artifactsGate,
   MEMORY_ONE_WAY_OFF_HINT,
   MEMORY_UNAVAILABLE_HINT,
   memoryGate,
@@ -46,7 +48,6 @@ function parsePositiveInteger(raw: string): number | null {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-const ENVIRONMENT_LOCKED_HINT = "Can't change the environment after a chat has started";
 const NO_SANDBOX_PROVIDER_HINT = 'No sandbox provider yet, add one in Settings → Sandbox';
 const DEFAULT_COMPACTION_THRESHOLD_TOKENS = 50_000;
 
@@ -240,7 +241,11 @@ export function AgentRuntimeConfigFields({
       : hasSkills
         ? 'Always on while skills are attached — remove them to turn it off'
         : undefined,
-    update: enabled => ({ ...value, sandbox: { ...value.sandbox, enabled } }),
+    update: enabled => ({
+      ...value,
+      sandbox: { ...value.sandbox, enabled },
+      ...(enabled || value.artifacts?.enabled !== true ? {} : { artifacts: { enabled: false } }),
+    }),
   };
   const fileDownloadsField: RuntimeSwitchField = {
     label: 'File downloads',
@@ -252,6 +257,29 @@ export function AgentRuntimeConfigFields({
       sandbox: { ...value.sandbox, fileDownloads },
     }),
   };
+  const artifactsChecked = value.artifacts?.enabled ?? false;
+  const { hidden: artifactsHidden, locked: artifactsLocked } = artifactsGate({
+    capabilities,
+    enabled: artifactsChecked,
+  });
+  // Artifacts that are already on can always be turned off; only turning them on needs a sandbox.
+  const artifactsDisabled = !artifactsChecked && (artifactsLocked || !sandboxAvailable || !sandboxEnabled);
+  const artifactsField: RuntimeSwitchField | null = artifactsHidden
+    ? null
+    : {
+        label: 'Artifacts',
+        description: 'Allow the agent to save, list, open and update artifacts.',
+        checked: artifactsChecked,
+        disabled: artifactsDisabled,
+        ...(artifactsDisabled
+          ? {
+              disabledTooltip: artifactsLocked
+                ? (capabilities?.artifacts?.reason ?? ARTIFACTS_UNAVAILABLE_HINT)
+                : 'Artifacts need a sandbox.',
+            }
+          : {}),
+        update: enabled => ({ ...value, artifacts: { enabled } }),
+      };
   const compactionField: RuntimeSwitchField = {
     label: 'Context compaction',
     description: 'Summarize older turns as context fills.',
@@ -273,7 +301,13 @@ export function AgentRuntimeConfigFields({
       },
     }),
   };
-  const runtimeFields = [sandboxField, fileDownloadsField, compactionField, largeToolResponseField];
+  const runtimeFields = [
+    sandboxField,
+    fileDownloadsField,
+    ...(artifactsField != null ? [artifactsField] : []),
+    compactionField,
+    largeToolResponseField,
+  ];
   const compactionThreshold =
     value.contextManagement?.compaction?.trigger?.value ?? DEFAULT_COMPACTION_THRESHOLD_TOKENS;
 
@@ -421,6 +455,7 @@ export function AgentRuntimeConfigFields({
               </div>
             ) : null}
             {switchField({ field: fileDownloadsField, className: rowClassName })}
+            {artifactsField != null ? switchField({ field: artifactsField, className: rowClassName }) : null}
           </div>
         </section>
         <section className="py-4">

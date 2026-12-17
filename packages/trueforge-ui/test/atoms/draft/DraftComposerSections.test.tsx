@@ -1,20 +1,21 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useLayoutEffect, type ReactNode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DraftCatalogProvider } from '@/atoms/draft/DraftCatalogProvider.js';
 import { DraftComposerLeftSection, DraftComposerRightSection } from '@/atoms/draft/DraftComposerSections.js';
 import { CompactLayoutProvider } from '@/atoms/lib/CompactLayoutContext.js';
 import { ServerProvider } from '@/server/ServerContext.js';
 import { ShellModeProvider, useShellMode } from '@/server/ShellModeContext.js';
-import type { AgentSpec, ModelSelection } from '@/server/types.js';
+import type { AgentSpec } from '@/server/types.js';
 import { createMockAgentUIServer } from '../../server/mockServer.js';
 
 let agentSpec: AgentSpec;
 const updateAgentSpec = vi.fn();
 
-vi.mock('@truefoundry/trueforge-assistant-ui-runtime', () => ({
+vi.mock('@truefoundry/trueforge-assistant-ui-runtime', async importOriginal => ({
+  ...(await importOriginal<typeof import('@truefoundry/trueforge-assistant-ui-runtime')>()),
   useTrueForgeAgentSpec: () => ({ agentSpec }),
   useTrueForgeUpdateAgentSpec: () => updateAgentSpec,
 }));
@@ -63,9 +64,20 @@ function AgentConfigState() {
 }
 
 describe('draft composer sections', () => {
+  beforeAll(() => {
+    HTMLDialogElement.prototype.showModal = function showModal() {
+      this.setAttribute('open', '');
+    };
+    HTMLDialogElement.prototype.close = function close() {
+      this.removeAttribute('open');
+      this.dispatchEvent(new Event('close'));
+    };
+  });
+
   beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     agentSpec = {
-      model: { name: 'openai/gpt-4.1', params: { reasoningEffort: 'high' } },
+      model: { type: 'fixed', name: 'openai/gpt-4.1', params: { reasoningEffort: 'high' } },
       mcpServers: [{ id: 'github', name: 'GitHub' }],
       skills: [
         { id: 'research', name: 'Research' },
@@ -75,26 +87,32 @@ describe('draft composer sections', () => {
     updateAgentSpec.mockReset();
   });
 
-  it('composes the Tools count and standalone attachment control', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('composes a single plus trigger as the left-side control', () => {
     const onAttach = vi.fn();
     render(<DraftSections onAttach={onAttach} />);
 
-    expect(screen.getByRole('button', { name: 'Tools (4)' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Attach a file' }));
+    expect(screen.queryByRole('button', { name: /Tools/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Attach a file' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add Files or photos' }));
 
     expect(onAttach).toHaveBeenCalledTimes(1);
   });
 
-  it('composes model and reasoning selectors in the right section', async () => {
+  it('composes the model selector, which owns reasoning effort, in the right section', async () => {
     render(<DraftSections />);
 
     expect(await screen.findByRole('button', { name: 'Select model' })).toHaveTextContent('gpt-4.1');
-    expect(await screen.findByTitle('Select reasoning effort')).toHaveTextContent('high');
-    // Without shell builder mode, left chrome is Tools — not Agent config.
+    expect(screen.queryByTitle('Select reasoning effort')).not.toBeInTheDocument();
+    // Without shell builder mode, left chrome is the plus menu — not Agent config.
     expect(screen.queryByRole('button', { name: 'Agent config' })).not.toBeInTheDocument();
   });
 
-  it('keeps only the reasoning selector in the builder composer', async () => {
+  it('keeps model and reasoning controls out of the builder composer', () => {
     render(
       <ShellModeProvider agentConfig={{ mode: 'AgentComposer' }}>
         <BuilderMode>
@@ -103,8 +121,8 @@ describe('draft composer sections', () => {
       </ShellModeProvider>,
     );
 
-    expect(await screen.findByTitle('Select reasoning effort')).toHaveTextContent('high');
     expect(screen.queryByRole('button', { name: 'Select model' })).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Select reasoning effort')).not.toBeInTheDocument();
   });
 
   it('shows the Agent config trigger only in compact builder layouts', () => {
@@ -131,11 +149,9 @@ describe('draft composer sections', () => {
     );
 
     expect(screen.queryByRole('button', { name: 'Agent config' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Attach a file' })).not.toBeInTheDocument();
-
     fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     expect(screen.getByRole('menuitem', { name: 'Agent config' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Attach a file' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add Files or photos' }));
     expect(onAttach).toHaveBeenCalledOnce();
 
     fireEvent.click(screen.getByRole('button', { name: 'Add' }));
@@ -143,54 +159,53 @@ describe('draft composer sections', () => {
     expect(screen.getByText('Config open')).toBeInTheDocument();
   });
 
-  it('keeps an explicit reasoning effort when the model lists none', async () => {
-    agentSpec = { model: { name: 'openai/plain', params: { reasoningEffort: 'minimal' } } };
-    let resolveModels: (models: ModelSelection[]) => void = () => {};
-    const modelsReady = new Promise<ModelSelection[]>(resolve => {
-      resolveModels = resolve;
-    });
-    const server = createMockAgentUIServer({
-      getModels: () => modelsReady,
-    });
-
+  it('shows an attachment button in the builder and opens the file picker directly', () => {
+    const onAttach = vi.fn();
     render(
       <ShellModeProvider agentConfig={{ mode: 'AgentComposer' }}>
         <BuilderMode>
-          <ServerProvider server={server}>
-            <DraftCatalogProvider>
-              <DraftComposerRightSection disabled={false} isRunning={false} />
-            </DraftCatalogProvider>
-          </ServerProvider>
+          <DraftSections onAttach={onAttach} />
         </BuilderMode>
       </ShellModeProvider>,
     );
 
-    await act(async () => {
-      resolveModels([
-        {
-          id: 'plain',
-          name: 'openai/plain',
-          provider: { name: 'OpenAI' },
-          properties: {},
-        },
-      ]);
-      await modelsReady;
-    });
+    const attach = screen.getByRole('button', { name: 'Add Files or photos' });
+    expect(attach.querySelector('svg')).toHaveClass('lucide-paperclip');
+    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument();
+    fireEvent.click(attach);
 
-    expect(updateAgentSpec).not.toHaveBeenCalled();
-    expect(screen.queryByTitle('Select reasoning effort')).not.toBeInTheDocument();
+    expect(onAttach).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
   });
 
-  it('propagates disabled and running state to composed controls', async () => {
-    const { rerender } = render(<DraftSections disabled />);
+  it('propagates disabled state to composed controls', async () => {
+    render(<DraftSections disabled />);
 
-    expect(screen.getByRole('button', { name: 'Tools (4)' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled();
     expect(await screen.findByRole('button', { name: 'Select model' })).toBeDisabled();
-    expect(await screen.findByTitle('Select reasoning effort')).toBeDisabled();
+  });
 
-    rerender(<DraftSections isRunning />);
-    expect(screen.getByRole('button', { name: 'Tools (4)' })).toBeDisabled();
-    expect(await screen.findByRole('button', { name: 'Select model' })).toBeDisabled();
-    expect(await screen.findByTitle('Select reasoning effort')).toBeDisabled();
+  it('keeps the plus menu and settings interactive while a chat is running', async () => {
+    render(<DraftSections isRunning />);
+
+    const add = screen.getByRole('button', { name: 'Add' });
+    expect(add).toBeEnabled();
+    expect(await screen.findByRole('button', { name: 'Select model' })).toBeEnabled();
+
+    fireEvent.click(add);
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: /Connectors/ }), { key: 'ArrowRight' });
+    // GitHub is already selected — toggle removes it and flushes after the debounce.
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: /GitHub/ }));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(updateAgentSpec).toHaveBeenCalledWith({
+      mcpServers: [],
+      skills: [
+        { id: 'research', name: 'Research' },
+        { id: 'writer', name: 'Writer' },
+      ],
+    });
   });
 });

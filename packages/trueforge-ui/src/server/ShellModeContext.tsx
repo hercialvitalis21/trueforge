@@ -5,6 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { HistoryAgentIntent } from '../utils/historyAgentSearch.js';
 import { replaceSessionShareSearch } from '../utils/sessionShareUrl.js';
 import {
+  artifactsPreferenceToStore,
   freshAgentBuilderSeed,
   memoryPreferenceToStore,
   readDraftSpecPreferences,
@@ -15,8 +16,11 @@ import {
   writeDraftSpecPreferences,
   type DraftPreferenceKind,
 } from './draftSpecPreferences.js';
+import { useServerQueryClient } from './queryClient.js';
+import { queryKeys } from './queryKeys.js';
 import {
   hasAnySettingsSectionEnabled,
+  isArtifactsChromeEnabled,
   isEnvironmentsChromeEnabled,
   isSchedulesChromeEnabled,
   isSessionsChromeEnabled,
@@ -24,6 +28,7 @@ import {
 } from './serverChrome.js';
 import {
   useOptionalAgentSessionsServer,
+  useOptionalArtifactServer,
   useOptionalCatalogServer,
   useOptionalRefreshServerCapabilities,
   useOptionalSandboxEnvironmentServer,
@@ -82,7 +87,8 @@ export type SelectLibraryAgentRequest = {
   agentSpec?: AgentSpec;
 };
 
-export type SettingsSection = 'models' | 'connectors' | 'skills' | 'sandbox' | 'web-search' | 'memory';
+export type SettingsSection =
+  'appearance' | 'models' | 'connectors' | 'skills' | 'sandbox' | 'environments' | 'web-search' | 'memory';
 
 export type HistoryAgentFilter = {
   agentId?: string;
@@ -123,6 +129,14 @@ type ShellModeContextValue = {
   setSchedulesOpen: (open: boolean) => void;
   environmentsOpen: boolean;
   setEnvironmentsOpen: (open: boolean) => void;
+  artifactsOpen: boolean;
+  setArtifactsOpen: (open: boolean) => void;
+  /** Artifact whose preview is open (`name-id` URL segment); null on the list. */
+  artifactRef: string | null;
+  setArtifactRef: (ref: string | null) => void;
+  /** Artifact shown in the detail-only sharing surface. */
+  sharedArtifactRef: string | null;
+  setSharedArtifactRef: (ref: string | null) => void;
   /**
    * Bind from Agents (Try = immutable, Edit = mutable + agentSpec).
    * Prefer this over `selectAgent` / `openDraft` when both fields are available.
@@ -146,7 +160,12 @@ type ShellModeContextValue = {
    */
   resetAgentBuilder: (liveSpec?: AgentSpec) => void;
   /** Remember plain-draft composer choices as the seed for future New Chat / New Agent. */
-  rememberDraftSpec: (agentSpec: AgentSpec, kind?: DraftPreferenceKind) => void;
+  rememberDraftSpec: (
+    agentSpec: AgentSpec,
+    kind?: DraftPreferenceKind,
+    /** Set while an existing chat is open: its artifacts value must not replace the New Chat choice. */
+    options?: { editsStoredSpec?: boolean },
+  ) => void;
   /**
    * Open a history session without remounting the runtime.
    * Prefer explicit `isMutable`; otherwise agentName means immutable.
@@ -202,7 +221,7 @@ type ShellModeContextValue = {
 const ShellModeContext = createContext<ShellModeContextValue | null>(null);
 
 const FALLBACK_MUTABLE_SPEC: AgentSpec = {
-  model: { name: 'openai-main/gpt-4.1' },
+  model: { type: 'fixed', name: 'openai-main/gpt-4.1' },
 };
 
 function mutableSeedFromConfig(config: AgentConfig): AgentSpec {
@@ -248,14 +267,12 @@ function libraryAgentId(agent: Pick<AgentLibraryEntry, 'agentId' | 'name'>): str
 
 export function ShellModeProvider({
   agentConfig = DEFAULT_AGENT_CONFIG,
-  initialSettingsOpen = false,
   children,
 }: {
   agentConfig?: AgentConfig;
-  /** Open settings on first paint (e.g. host boot with no models). Does not re-open later. */
-  initialSettingsOpen?: boolean;
   children: ReactNode;
 }) {
+  const queryClient = useServerQueryClient();
   const capabilities = useServerCapabilities();
   const capabilitiesPending = !useServerCapabilitiesSettled();
   const catalog = useOptionalCatalogServer();
@@ -263,6 +280,7 @@ export function ShellModeProvider({
   const sessionsServer = useOptionalAgentSessionsServer();
   const scheduleServer = useOptionalScheduleServer();
   const sandboxEnvironmentServer = useOptionalSandboxEnvironmentServer();
+  const artifactServer = useOptionalArtifactServer();
   const chatSeedRef = useRef(
     readDraftSpecPreferences('chat') ?? selectDraftSpecPreferences(mutableSeedFromConfig(agentConfig), 'chat'),
   );
@@ -280,7 +298,7 @@ export function ShellModeProvider({
   const [clearEpoch, setClearEpoch] = useState(0);
   const [agentsListEpoch, setAgentsListEpoch] = useState(0);
   const [environmentsListEpoch, setEnvironmentsListEpoch] = useState(0);
-  const [settingsOpenState, setSettingsOpenState] = useState(initialSettingsOpen);
+  const [settingsOpenState, setSettingsOpenState] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('models');
   const [agentConfigOpenState, setAgentConfigOpenState] = useState(false);
   const [libraryOpenState, setLibraryOpenState] = useState(false);
@@ -288,21 +306,65 @@ export function ShellModeProvider({
   const [sharedSessionId, setSharedSessionId] = useState<string | null>(null);
   const [libraryAgentId, setLibraryAgentId] = useState<string | null>(null);
   const [schedulesOpenState, setSchedulesOpenState] = useState(false);
-  const [environmentsOpenState, setEnvironmentsOpenState] = useState(false);
-  const [historyAgentFilter, setHistoryAgentFilter] = useState<HistoryAgentFilter | null>(null);
+  const [artifactsOpenState, setArtifactsOpenState] = useState(false);
+  const [artifactRefState, setArtifactRefState] = useState<string | null>(null);
+  const [sharedArtifactRefState, setSharedArtifactRefState] = useState<string | null>(null);
+  const setArtifactRef = useCallback((ref: string | null) => {
+    setSharedArtifactRefState(null);
+    setArtifactRefState(ref);
+  }, []);
+  const setSharedArtifactRef = useCallback((ref: string | null) => {
+    setArtifactRefState(null);
+    setSharedArtifactRefState(ref);
+  }, []);
+  const [historyAgentFilter, setHistoryAgentFilterState] = useState<HistoryAgentFilter | null>(null);
+  // Keep in sync for stash logic — never mutate refs inside a setState updater (Strict Mode may retry).
+  const historyAgentFilterRef = useRef<HistoryAgentFilter | null>(null);
+  // Try Agent reuses historyAgentFilter for chrome/URL — stash the funnel selection so Back restores it.
+  const funnelFilterStashRef = useRef<HistoryAgentFilter | null>(null);
+  const setHistoryAgentFilter = useCallback((next: HistoryAgentFilter | null) => {
+    const prev = historyAgentFilterRef.current;
+    let resolved: HistoryAgentFilter | null;
+    if (next?.intent === 'try-agent') {
+      if (prev?.intent === 'history') funnelFilterStashRef.current = prev;
+      resolved = next;
+    } else if (next?.intent === 'history') {
+      funnelFilterStashRef.current = null;
+      resolved = next;
+    } else if (prev?.intent === 'try-agent') {
+      // Leaving Try restores the stashed funnel filter; empty stash → All chats.
+      resolved = funnelFilterStashRef.current;
+      funnelFilterStashRef.current = null;
+    } else {
+      funnelFilterStashRef.current = null;
+      resolved = null;
+    }
+    historyAgentFilterRef.current = resolved;
+    setHistoryAgentFilterState(resolved);
+  }, []);
   const [pendingSessionId, setPendingSessionId] = useState<string | undefined>(undefined);
   const [pendingSessionEpoch, setPendingSessionEpoch] = useState(0);
   const [sessionAccessError, setSessionAccessError] = useState<string | null>(null);
-  const settingsEnabled = isSettingsChromeEnabled({ catalog, capabilities });
-  const settingsOpen = settingsEnabled && settingsOpenState;
-  const sessionsEnabled = isSessionsChromeEnabled({ sessions: sessionsServer });
-  const schedulesEnabled = isSchedulesChromeEnabled({ schedules: scheduleServer });
-  const schedulesOpen = schedulesEnabled && schedulesOpenState;
   const environmentsEnabled = isEnvironmentsChromeEnabled({
     sandboxEnvironments: sandboxEnvironmentServer,
     capabilities,
   });
-  const environmentsOpen = environmentsEnabled && environmentsOpenState;
+  // Environments is a Settings tab, so Settings chrome stays available when only it is enabled.
+  const settingsEnabled = isSettingsChromeEnabled({
+    catalog,
+    capabilities,
+    sandboxEnvironments: sandboxEnvironmentServer,
+  });
+  const settingsOpen = settingsEnabled && settingsOpenState;
+  const sessionsEnabled = isSessionsChromeEnabled({ sessions: sessionsServer });
+  const schedulesEnabled = isSchedulesChromeEnabled({ schedules: scheduleServer });
+  const schedulesOpen = schedulesEnabled && schedulesOpenState;
+  // Environments lives under Settings; keep `environmentsOpen` for callers/routes.
+  const environmentsOpen = environmentsEnabled && settingsOpen && settingsSection === 'environments';
+  const artifactsEnabled = isArtifactsChromeEnabled({ artifacts: artifactServer, capabilities });
+  const artifactsOpen = artifactsEnabled && artifactsOpenState;
+  const artifactRef = artifactsOpen ? artifactRefState : null;
+  const sharedArtifactRef = artifactsOpen ? sharedArtifactRefState : null;
   const libraryOpen = isLibraryEnabled && libraryOpenState;
   const sessionsOpen = sessionsEnabled && sessionsOpenState;
   const setSessionsOpen = useCallback(
@@ -313,7 +375,9 @@ export function ShellModeProvider({
         setLibraryOpenState(false);
         setLibraryAgentId(null);
         setSchedulesOpenState(false);
-        setEnvironmentsOpenState(false);
+        setArtifactsOpenState(false);
+        setArtifactRefState(null);
+        setSharedArtifactRefState(null);
       } else {
         replaceSessionShareSearch({
           view: null,
@@ -333,7 +397,9 @@ export function ShellModeProvider({
       setLibraryOpenState(false);
       setLibraryAgentId(null);
       setSchedulesOpenState(false);
-      setEnvironmentsOpenState(false);
+      setArtifactsOpenState(false);
+      setArtifactRefState(null);
+      setSharedArtifactRefState(null);
       setSharedSessionId(sessionId);
       setSessionsOpenState(true);
     },
@@ -351,7 +417,9 @@ export function ShellModeProvider({
         setAgentConfigOpenState(false);
         setSessionsOpen(false);
         setSchedulesOpenState(false);
-        setEnvironmentsOpenState(false);
+        setArtifactsOpenState(false);
+        setArtifactRefState(null);
+        setSharedArtifactRefState(null);
       }
       setLibraryAgentId(null);
       setLibraryOpenState(open);
@@ -365,7 +433,9 @@ export function ShellModeProvider({
       setAgentConfigOpenState(false);
       setSessionsOpen(false);
       setSchedulesOpenState(false);
-      setEnvironmentsOpenState(false);
+      setArtifactsOpenState(false);
+      setArtifactRefState(null);
+      setSharedArtifactRefState(null);
       setLibraryOpenState(true);
       setLibraryAgentId(agentId);
     },
@@ -385,7 +455,9 @@ export function ShellModeProvider({
         setLibraryAgentId(null);
         setSessionsOpen(false);
         setSchedulesOpenState(false);
-        setEnvironmentsOpenState(false);
+        setArtifactsOpenState(false);
+        setArtifactRefState(null);
+        setSharedArtifactRefState(null);
       }
       setSettingsOpenState(settingsEnabled && open);
     },
@@ -399,7 +471,9 @@ export function ShellModeProvider({
         setLibraryAgentId(null);
         setSessionsOpen(false);
         setSchedulesOpenState(false);
-        setEnvironmentsOpenState(false);
+        setArtifactsOpenState(false);
+        setArtifactRefState(null);
+        setSharedArtifactRefState(null);
       }
       setAgentConfigOpenState(open);
     },
@@ -413,13 +487,28 @@ export function ShellModeProvider({
         setLibraryOpenState(false);
         setLibraryAgentId(null);
         setSessionsOpen(false);
-        setEnvironmentsOpenState(false);
+        setArtifactsOpenState(false);
+        setArtifactRefState(null);
+        setSharedArtifactRefState(null);
       }
       setSchedulesOpenState(schedulesEnabled && open);
     },
     [schedulesEnabled, setSessionsOpen],
   );
   const setEnvironmentsOpen = useCallback(
+    (open: boolean) => {
+      if (open) {
+        if (!environmentsEnabled) return;
+        setSettingsOpen(true, 'environments');
+        return;
+      }
+      if (settingsSection === 'environments') {
+        setSettingsOpen(false);
+      }
+    },
+    [environmentsEnabled, setSettingsOpen, settingsSection],
+  );
+  const setArtifactsOpen = useCallback(
     (open: boolean) => {
       if (open) {
         setSettingsOpenState(false);
@@ -429,17 +518,20 @@ export function ShellModeProvider({
         setSessionsOpen(false);
         setSchedulesOpenState(false);
       }
-      setEnvironmentsOpenState(environmentsEnabled && open);
+      // Opening or closing the page always leaves any open preview.
+      setArtifactRefState(null);
+      setSharedArtifactRefState(null);
+      setArtifactsOpenState(artifactsEnabled && open);
     },
-    [environmentsEnabled, setSessionsOpen],
+    [artifactsEnabled, setSessionsOpen],
   );
 
   const settingsCapability = capabilities?.settings;
   useEffect(() => {
-    if (catalog == null || !hasAnySettingsSectionEnabled(settingsCapability)) {
+    if (catalog == null || (!hasAnySettingsSectionEnabled(settingsCapability) && !environmentsEnabled)) {
       setSettingsOpenState(false);
     }
-  }, [settingsCapability, catalog]);
+  }, [settingsCapability, catalog, environmentsEnabled]);
 
   useEffect(() => {
     if (!sessionsEnabled) {
@@ -455,18 +547,31 @@ export function ShellModeProvider({
   }, [schedulesEnabled]);
 
   useEffect(() => {
-    if (!environmentsEnabled) {
-      setEnvironmentsOpenState(false);
+    if (!environmentsEnabled && settingsSection === 'environments') {
+      setSettingsSection('models');
     }
-  }, [environmentsEnabled]);
+  }, [environmentsEnabled, settingsSection]);
+
+  useEffect(() => {
+    if (!artifactsEnabled) {
+      setArtifactsOpenState(false);
+      setArtifactRefState(null);
+      setSharedArtifactRefState(null);
+    }
+  }, [artifactsEnabled]);
 
   const invalidateAgentsList = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.agents.all() });
+    // Detail and code-snippet reads are not under the library list key.
+    void queryClient.invalidateQueries({ queryKey: queryKeys.agentDetails.all() });
     setAgentsListEpoch(n => n + 1);
-  }, []);
+  }, [queryClient]);
 
   const invalidateEnvironmentsList = useCallback(() => {
+    // Pickers and the manage page use different environment keys under this prefix.
+    void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
     setEnvironmentsListEpoch(n => n + 1);
-  }, []);
+  }, [queryClient]);
 
   const lockedAgentName = agentConfig.mode === 'SingleAgent' ? agentConfig.name : '';
   const effectiveMode: ShellMode = useMemo(() => {
@@ -492,7 +597,9 @@ export function ShellModeProvider({
   const listSessionsAgentId = useMemo(() => {
     if (locked) return lockedAgentName;
     if (!isLibraryEnabled) return undefined;
-    return historyAgentFilter?.agentId;
+    // Try Agent keeps its own chrome/URL filter, but sidebar history stays unfiltered.
+    if (historyAgentFilter?.intent !== 'history') return undefined;
+    return historyAgentFilter.agentId;
   }, [locked, lockedAgentName, isLibraryEnabled, historyAgentFilter]);
 
   const bumpEpoch = useCallback((isMutable: boolean) => {
@@ -510,6 +617,7 @@ export function ShellModeProvider({
         setSessionsOpen(false);
         setSchedulesOpen(false);
         setEnvironmentsOpen(false);
+        setArtifactsOpen(false);
         setSessionAccessError(null);
         setPendingSessionId(undefined);
         const isCreateAgent = resolveMutableIsCreateAgent(req);
@@ -537,6 +645,7 @@ export function ShellModeProvider({
       setSessionsOpen(false);
       setSchedulesOpen(false);
       setEnvironmentsOpen(false);
+      setArtifactsOpen(false);
       setSessionAccessError(null);
       setPendingSessionId(undefined);
       setAgentConfigOpenState(false);
@@ -563,10 +672,12 @@ export function ShellModeProvider({
       isComposerEnabled,
       isLibraryEnabled,
       bumpEpoch,
+      setHistoryAgentFilter,
       setSettingsOpen,
       setSessionsOpen,
       setSchedulesOpen,
       setEnvironmentsOpen,
+      setArtifactsOpen,
     ],
   );
 
@@ -611,6 +722,7 @@ export function ShellModeProvider({
   const webSearchEnabled = capabilities?.webSearch?.enabled;
   // Capabilities omit memory when no provider is configured, which means unavailable.
   const memoryEnabled = capabilities == null ? undefined : (capabilities.memory?.enabled ?? false);
+  const artifactsCapable = sandboxEnabled === true && capabilities?.artifacts?.status === 'enabled';
 
   const openDraft = useCallback(() => {
     if (!isComposerEnabled) return;
@@ -627,7 +739,7 @@ export function ShellModeProvider({
     });
     chatSeedRef.current = seed;
     selectLibraryAgent({ isMutable: true, isCreateAgent: false, agentSpec: seed });
-  }, [isComposerEnabled, refreshCapabilities, selectLibraryAgent, webSearchEnabled]);
+  }, [isComposerEnabled, refreshCapabilities, selectLibraryAgent, setHistoryAgentFilter, webSearchEnabled]);
 
   const isActiveAgentBuilder =
     effectiveMode.status === 'active' && effectiveMode.isMutable && effectiveMode.isCreateAgent;
@@ -644,6 +756,7 @@ export function ShellModeProvider({
       setSessionsOpen(false);
       setSchedulesOpen(false);
       setEnvironmentsOpen(false);
+      setArtifactsOpen(false);
       setSessionAccessError(null);
       setAgentConfigOpenState(true);
       return;
@@ -662,6 +775,7 @@ export function ShellModeProvider({
     isComposerEnabled,
     refreshCapabilities,
     selectLibraryAgent,
+    setArtifactsOpen,
     setEnvironmentsOpen,
     setSchedulesOpen,
     setSessionsOpen,
@@ -693,10 +807,22 @@ export function ShellModeProvider({
   useEffect(() => {
     prevMemoryEnabledRef.current = memoryEnabled;
   }, [memoryEnabled]);
+  const prevArtifactsCapableRef = useRef(artifactsCapable);
+  useEffect(() => {
+    prevArtifactsCapableRef.current = artifactsCapable;
+  }, [artifactsCapable]);
   const rememberDraftSpec = useCallback(
-    (agentSpec: AgentSpec, kind: DraftPreferenceKind = 'chat') => {
+    (agentSpec: AgentSpec, kind: DraftPreferenceKind = 'chat', { editsStoredSpec = false } = {}) => {
       const previousWebSearchEnabled = prevWebSearchEnabledRef.current;
       const previousMemoryEnabled = prevMemoryEnabledRef.current;
+      // When the sandbox or capability just came back, the draft still holds the forced off until
+      // the bridge reconciles it, so only a draft that already had artifacts available is a choice.
+      const artifactsAvailable =
+        !editsStoredSpec &&
+        artifactsCapable &&
+        prevArtifactsCapableRef.current &&
+        !capabilitiesPending &&
+        agentSpec.config?.sandbox?.enabled === true;
       const selected = selectDraftSpecPreferences(agentSpec, kind);
       const withSandbox = kind === 'agent' ? withCapabilitiesSandbox(selected, sandboxEnabled) : selected;
       const aligned = withCapabilitiesWebSearch({
@@ -719,7 +845,7 @@ export function ShellModeProvider({
               previousMemoryEnabled,
               capabilitiesPending,
             })
-          : webSearchPreferences;
+          : artifactsPreferenceToStore({ spec: webSearchPreferences, artifactsAvailable });
       if (kind === 'chat') {
         chatSeedRef.current = preferences;
       } else {
@@ -744,7 +870,7 @@ export function ShellModeProvider({
       }
       writeDraftSpecPreferences(kind, preferences);
     },
-    [sandboxEnabled, webSearchEnabled, memoryEnabled, capabilitiesPending],
+    [sandboxEnabled, webSearchEnabled, memoryEnabled, artifactsCapable, capabilitiesPending],
   );
 
   const openHistorySession = useCallback(
@@ -774,6 +900,7 @@ export function ShellModeProvider({
       setSessionsOpen(false);
       setSchedulesOpen(false);
       setEnvironmentsOpen(false);
+      setArtifactsOpen(false);
       setSessionAccessError(null);
       setPendingSessionId(sessionId);
       setPendingSessionEpoch(n => n + 1);
@@ -807,6 +934,7 @@ export function ShellModeProvider({
       setSessionsOpen,
       setSchedulesOpen,
       setEnvironmentsOpen,
+      setArtifactsOpen,
     ],
   );
 
@@ -818,6 +946,7 @@ export function ShellModeProvider({
       setSessionsOpen(false);
       setSchedulesOpen(false);
       setEnvironmentsOpen(false);
+      setArtifactsOpen(false);
       setAgentConfigOpenState(false);
       setSessionAccessError(message);
       setPendingSessionId(sessionId);
@@ -840,7 +969,7 @@ export function ShellModeProvider({
         locked: false,
       });
     },
-    [isComposerEnabled, setSettingsOpen, setSessionsOpen, setSchedulesOpen, setEnvironmentsOpen],
+    [isComposerEnabled, setSettingsOpen, setSessionsOpen, setSchedulesOpen, setEnvironmentsOpen, setArtifactsOpen],
   );
 
   const clearChat = useCallback(
@@ -891,9 +1020,18 @@ export function ShellModeProvider({
     setLibraryAgentId(null);
     setSchedulesOpen(false);
     setEnvironmentsOpen(false);
+    setArtifactsOpen(false);
     setMode({ status: 'idle' });
     bumpEpoch(false);
-  }, [isLibraryEnabled, isComposerEnabled, setSettingsOpen, setSchedulesOpen, setEnvironmentsOpen, bumpEpoch]);
+  }, [
+    isLibraryEnabled,
+    isComposerEnabled,
+    setSettingsOpen,
+    setSchedulesOpen,
+    setEnvironmentsOpen,
+    setArtifactsOpen,
+    bumpEpoch,
+  ]);
 
   // Only explicit resets remount the runtime; history and identity changes happen in place.
   const runtimeKey = useMemo(() => {
@@ -928,6 +1066,12 @@ export function ShellModeProvider({
       setSchedulesOpen,
       environmentsOpen,
       setEnvironmentsOpen,
+      artifactsOpen,
+      setArtifactsOpen,
+      artifactRef,
+      setArtifactRef,
+      sharedArtifactRef,
+      setSharedArtifactRef,
       selectLibraryAgent,
       bindMutableAgent,
       selectAgent,
@@ -976,6 +1120,12 @@ export function ShellModeProvider({
       setSchedulesOpen,
       environmentsOpen,
       setEnvironmentsOpen,
+      artifactsOpen,
+      setArtifactsOpen,
+      artifactRef,
+      setArtifactRef,
+      sharedArtifactRef,
+      setSharedArtifactRef,
       selectLibraryAgent,
       bindMutableAgent,
       selectAgent,
@@ -990,6 +1140,7 @@ export function ShellModeProvider({
       openLibraryHome,
       runtimeKey,
       historyAgentFilter,
+      setHistoryAgentFilter,
       listSessionsAgentId,
       pendingSessionId,
       pendingSessionEpoch,

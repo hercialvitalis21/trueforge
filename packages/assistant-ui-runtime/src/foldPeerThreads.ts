@@ -9,11 +9,14 @@ import {
   APPROVAL_DECISION_STATUS,
   EVENT_TYPE,
   isEventDelta,
+  isPendingApprovalToolCallRef,
   TOOL_INFO_TYPE,
+  type ModelMessageEvent,
   type ThreadContextCompactionFinishedEvent,
   type ThreadContextCompactionStartedEvent,
   type ThreadCreatedEvent,
   type ToolApprovalPolicyItem,
+  type ToolCall,
   type ToolResponseRequiredEvent,
   type TurnEvent,
   type TurnStreamingEvent,
@@ -25,11 +28,18 @@ import { CONTEXT_COMPACTION_DATA_NAME, type ContextCompactionPartData } from './
 import { isCreateSubAgentToolCall } from './createSubAgent.js';
 import {
   MESSAGE_CUSTOM_KEY,
-  parallelToolGroupsCustom,
+  toolCallGroupingCustom,
+  type CodeModeParents,
   type ParallelToolGroups,
   type SubAgentMessageCustomMetadata,
+  type ToolCallGrouping,
 } from './messageCustomMetadata.js';
-import { buildAssistantContent, type AssistantContentPart, type SdkToolCall } from './modelMessageContent.js';
+import {
+  buildAssistantContent,
+  buildHarnessToolCallPart,
+  type AssistantContentPart,
+  type SdkToolCall,
+} from './modelMessageContent.js';
 import { mergeStreamEventDelta } from './modelMessageImageContent.js';
 import { toolApprovalMessageCustom, toolApprovalStatus } from './toolApproval.js';
 import { toolResponseMessageCustom, toolResponseStatus } from './toolResponse.js';
@@ -69,13 +79,26 @@ export interface ApprovalDecisionRef {
   reason?: string;
 }
 
+export interface PendingApprovalRef {
+  id: string;
+  /** Deadline the approval stops being answerable. Absent when the wait is unbounded. */
+  expiresAt?: string;
+}
+
 export interface ThreadBucket {
   events: Map<string, TurnEvent>;
   modelMessageIds: string[];
   toolResults: Map<string, string>;
-  pendingApprovals: Map<string, { id: string }>;
+  /** Server time of the tool result, used to measure how long the call took. */
+  toolResultCreatedAt: Map<string, string>;
+  pendingApprovals: Map<string, PendingApprovalRef>;
   approvalDecisions: Map<string, ApprovalDecisionRef>;
   pendingResponses: Map<string, PendingResponseRef>;
+  /**
+   * Tool calls a Code Mode script made, keyed by the approval event that delivered them. No model
+   * message names these, so the fold has to keep them to render anything for them.
+   */
+  harnessToolCalls: Map<string, ToolCall[]>;
   done: boolean;
   /** Failure text from a sub-agent thread that ended in error. */
   error?: string;
@@ -140,15 +163,35 @@ export class PeerThreadFoldState {
         events: new Map(),
         modelMessageIds: [],
         toolResults: new Map(),
+        toolResultCreatedAt: new Map(),
         pendingApprovals: new Map(),
         approvalDecisions: new Map(),
         pendingResponses: new Map(),
+        harnessToolCalls: new Map(),
         done: false,
       };
       this.threads.set(threadId, bucket);
     }
     return bucket;
   }
+}
+
+/**
+ * The model the root thread's most recent `model.message` ran on. Messages from older rows may carry no model,
+ * so the search continues backward until one does.
+ */
+export function deriveLastUsedModel(state: PeerThreadFoldState): ModelMessageEvent['model'] {
+  const bucket = state.threads.get(ROOT_THREAD_ID);
+  if (bucket === undefined) {
+    return undefined;
+  }
+  for (const id of bucket.modelMessageIds.toReversed()) {
+    const event = bucket.events.get(id);
+    if (event?.type === EVENT_TYPE.MODEL_MESSAGE && event.model !== undefined) {
+      return event.model;
+    }
+  }
+  return undefined;
 }
 
 /** Pull the human-readable error off a thread.done error state, or a fallback label. */
@@ -217,12 +260,21 @@ function ingestEventIntoBucket(bucket: ThreadBucket, message: TurnStreamingEvent
 
   if (message.type === EVENT_TYPE.TOOL_RESPONSE) {
     bucket.toolResults.set(message.toolCallId, message.content);
+    bucket.toolResultCreatedAt.set(message.toolCallId, message.createdAt);
     bucket.pendingResponses.delete(message.toolCallId);
+    // A call that produced a result is no longer waiting on anyone. Code Mode decisions are
+    // settled by the host and never echoed as `user.tool_approval`, so the outcome is the only
+    // event that retires the card; without this the composer keeps counting it as pending.
+    bucket.pendingApprovals.delete(message.toolCallId);
     return;
   }
 
   if (message.type === EVENT_TYPE.USER_TOOL_APPROVAL) {
     bucket.pendingApprovals.delete(message.toolCallId);
+    // A denial finishes the call without a tool.response, so the decision time is its finish time.
+    if (message.approval.status === APPROVAL_DECISION_STATUS.DENY) {
+      bucket.toolResultCreatedAt.set(message.toolCallId, message.createdAt);
+    }
     bucket.approvalDecisions.set(message.toolCallId, {
       id: message.toolCallId,
       approved: message.approval.status === APPROVAL_DECISION_STATUS.ALLOW,
@@ -235,13 +287,24 @@ function ingestEventIntoBucket(bucket: ThreadBucket, message: TurnStreamingEvent
 
   if (message.type === EVENT_TYPE.USER_TOOL_RESPONSE) {
     bucket.toolResults.set(message.toolCallId, message.content);
+    bucket.toolResultCreatedAt.set(message.toolCallId, message.createdAt);
     bucket.pendingResponses.delete(message.toolCallId);
     return;
   }
 
   if (message.type === EVENT_TYPE.TOOL_APPROVAL_REQUIRED) {
-    for (const ref of message.toolCalls) {
-      bucket.pendingApprovals.set(ref.id, { id: ref.id });
+    const minted: ToolCall[] = [];
+    for (const toolCall of message.toolCalls) {
+      bucket.pendingApprovals.set(toolCall.id, {
+        id: toolCall.id,
+        ...(message.expiresAt == null ? {} : { expiresAt: message.expiresAt }),
+      });
+      if (!isPendingApprovalToolCallRef(toolCall)) {
+        minted.push(toolCall);
+      }
+    }
+    if (minted.length > 0) {
+      bucket.harnessToolCalls.set(message.id, minted);
     }
     return;
   }
@@ -283,15 +346,20 @@ function isContentAffectingEvent(message: TurnStreamingEvent): boolean {
     message.type === EVENT_TYPE.TOOL_RESPONSE_REQUIRED ||
     message.type === EVENT_TYPE.USER_TOOL_APPROVAL ||
     message.type === EVENT_TYPE.USER_TOOL_RESPONSE ||
+    message.type === EVENT_TYPE.THREAD_SWITCH_MODEL ||
     message.type === 'thread.context_compaction_started' ||
     message.type === 'thread.context_compaction_finished'
   );
 }
 
+/** A policy changes no thread content: each call it covers arrives as its own `user.tool_approval`. */
 function isFoldNeutralInboundEvent(
   message: TurnStreamingEvent,
-): message is Extract<TurnStreamingEvent, { type: typeof EVENT_TYPE.USER_MCP_AUTH_CONTINUE }> {
-  return message.type === EVENT_TYPE.USER_MCP_AUTH_CONTINUE;
+): message is Extract<
+  TurnStreamingEvent,
+  { type: typeof EVENT_TYPE.USER_MCP_AUTH_CONTINUE | typeof EVENT_TYPE.USER_TOOL_APPROVAL_POLICY }
+> {
+  return message.type === EVENT_TYPE.USER_MCP_AUTH_CONTINUE || message.type === EVENT_TYPE.USER_TOOL_APPROVAL_POLICY;
 }
 
 /**
@@ -341,41 +409,138 @@ function previousModelMessageIdBefore({
 }
 
 /**
- * Compaction started events belonging to a model-message scope.
- *
- * A started event pairs with the next model.message after it. When that model
- * message is in scope, include the compaction. When there is no following model
- * message yet, it is the live tip: include for an empty scope, or when the
- * scope holds the model message right before it (mid-turn compaction).
+ * Another compaction started before any model.message, so this attempt was
+ * replaced (a steer froze the turn while summarization was still running).
  */
-function shouldIncludeCompactionStarted({
+function compactionSupersededBeforeModelMessage({
   bucket,
   startedId,
-  scopedModelIds,
+}: {
+  bucket: ThreadBucket;
+  startedId: string;
+}): boolean {
+  let passed = false;
+  for (const [id, event] of eventsInTimeOrder(bucket)) {
+    if (!passed) {
+      if (id === startedId) {
+        passed = true;
+      }
+      continue;
+    }
+    if (event.type === 'model.message') {
+      return false;
+    }
+    if (event.type === 'thread.context_compaction_started') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The abandoned attempt belongs to the turn that ended around it: the latest
+ * start at or before that turn's completion. A later start is the next turn's.
+ */
+function abandonedCompactionBelongsToSettledTurn({
+  bucket,
+  startedId,
   settledTurnCompletedAtMs,
 }: {
   bucket: ThreadBucket;
   startedId: string;
+  settledTurnCompletedAtMs: number | undefined;
+}): boolean {
+  if (settledTurnCompletedAtMs == null) {
+    return false;
+  }
+  const started = Date.parse(bucket.events.get(startedId)?.createdAt ?? '');
+  if (Number.isNaN(started) || started > settledTurnCompletedAtMs) {
+    return false;
+  }
+  let passed = false;
+  for (const [id, event] of eventsInTimeOrder(bucket)) {
+    if (!passed) {
+      if (id === startedId) {
+        passed = true;
+      }
+      continue;
+    }
+    if (event.type !== 'thread.context_compaction_started') {
+      continue;
+    }
+    const at = Date.parse(event.createdAt);
+    if (!Number.isNaN(at) && at <= settledTurnCompletedAtMs) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether an event belongs to a model-message scope.
+ *
+ * Pairs with the next model.message after it. When that model message is in
+ * scope, include the event. When there is no following model message yet, it is
+ * the live tip: include for an empty scope, or when the scope holds the model
+ * message right before it (mid-turn). Events after a settled turn belong to the
+ * next turn.
+ */
+function isInModelMessageScope({
+  bucket,
+  eventId,
+  scopedModelIds,
+  settledTurnCompletedAtMs,
+}: {
+  bucket: ThreadBucket;
+  eventId: string;
   scopedModelIds: ReadonlySet<string> | null;
   settledTurnCompletedAtMs: number | undefined;
 }): boolean {
   if (scopedModelIds == null) {
     return true;
   }
-  const nextModelId = nextModelMessageIdAfter({ bucket, fromId: startedId });
+  const nextModelId = nextModelMessageIdAfter({ bucket, fromId: eventId });
   if (nextModelId != null) {
     return scopedModelIds.has(nextModelId);
   }
-  // The fold is session-wide: a compaction that began after this turn finished is the next turn's.
-  const startedAtMs = Date.parse(bucket.events.get(startedId)?.createdAt ?? '');
-  if (settledTurnCompletedAtMs != null && startedAtMs > settledTurnCompletedAtMs) {
+  // The fold is session-wide: an event that began after this turn finished is the next turn's.
+  const eventAtMs = Date.parse(bucket.events.get(eventId)?.createdAt ?? '');
+  if (settledTurnCompletedAtMs != null && eventAtMs > settledTurnCompletedAtMs) {
     return false;
   }
   if (scopedModelIds.size === 0) {
     return true;
   }
-  const previousModelId = previousModelMessageIdBefore({ bucket, beforeId: startedId });
+  const previousModelId = previousModelMessageIdBefore({ bucket, beforeId: eventId });
   return previousModelId != null && scopedModelIds.has(previousModelId);
+}
+
+/**
+ * Compaction started events belonging to a model-message scope.
+ *
+ * A start replaced by a later compaction before any model.message stays on the
+ * cancelled or failed turn, so the retry does not draw a second spinner.
+ */
+function shouldIncludeCompactionStarted({
+  bucket,
+  startedId,
+  scopedModelIds,
+  settledTurnCompletedAtMs,
+  parentTerminalStatus,
+}: {
+  bucket: ThreadBucket;
+  startedId: string;
+  scopedModelIds: ReadonlySet<string> | null;
+  settledTurnCompletedAtMs: number | undefined;
+  parentTerminalStatus: ParentTerminalStatus | undefined;
+}): boolean {
+  if (compactionSupersededBeforeModelMessage({ bucket, startedId })) {
+    return (
+      parentTerminalStatus != null &&
+      abandonedCompactionBelongsToSettledTurn({ bucket, startedId, settledTurnCompletedAtMs })
+    );
+  }
+  return isInModelMessageScope({ bucket, eventId: startedId, scopedModelIds, settledTurnCompletedAtMs });
 }
 
 function findFinishedForStarted({
@@ -514,10 +679,6 @@ export function ingestStreamEvent(state: PeerThreadFoldState, message: TurnStrea
     return false;
   }
 
-  if (message.type === EVENT_TYPE.USER_TOOL_APPROVAL_POLICY) {
-    return applyApprovalPoliciesToFold(state, message.policies);
-  }
-
   if (message.threadId == null) {
     return false;
   }
@@ -550,10 +711,6 @@ export function ingestTurnEvent(state: PeerThreadFoldState, event: TurnEvent, tu
   }
   state.ingestedEventIds.add(event.id);
   if (isFoldNeutralInboundEvent(event)) {
-    return;
-  }
-  if (event.type === EVENT_TYPE.USER_TOOL_APPROVAL_POLICY) {
-    applyApprovalPoliciesToFold(state, event.policies);
     return;
   }
   if (event.threadId == null) {
@@ -590,6 +747,31 @@ function resolveAskUserQuestionFromBucket(
   return parseAskUserQuestionArgs(toolCall.function.arguments);
 }
 
+/** First time this call appeared, so a later replay after approval keeps the original start. */
+function toolCallStartedAtById(bucket: ThreadBucket): Map<string, string> {
+  const startedAt = new Map<string, string>();
+  for (const [, event] of eventsInTimeOrder(bucket)) {
+    if (event.type === EVENT_TYPE.MODEL_MESSAGE) {
+      for (const toolCall of event.toolCalls ?? []) {
+        if (!startedAt.has(toolCall.id)) {
+          startedAt.set(toolCall.id, event.createdAt);
+        }
+      }
+      continue;
+    }
+    if (event.type !== EVENT_TYPE.TOOL_APPROVAL_REQUIRED) {
+      continue;
+    }
+    // Code Mode calls are minted on the approval event, which is the first time they exist.
+    for (const toolCall of bucket.harnessToolCalls.get(event.id) ?? []) {
+      if (!startedAt.has(toolCall.id)) {
+        startedAt.set(toolCall.id, event.createdAt);
+      }
+    }
+  }
+  return startedAt;
+}
+
 function findToolCallInBucket(bucket: ThreadBucket, toolCallId: string): SdkToolCall | undefined {
   for (const id of bucket.modelMessageIds) {
     const event = bucket.events.get(id);
@@ -601,12 +783,20 @@ function findToolCallInBucket(bucket: ThreadBucket, toolCallId: string): SdkTool
       return match;
     }
   }
+  // A Code Mode script's call is in no model message, so a "remember this" grant can only find
+  // its server and tool on the approval event that delivered it.
+  for (const toolCalls of bucket.harnessToolCalls.values()) {
+    const match = toolCalls.find(toolCall => toolCall.id === toolCallId);
+    if (match != null) {
+      return match;
+    }
+  }
   return undefined;
 }
 
 export type ToolApprovalPolicyTarget = Pick<ToolApprovalPolicyItem, 'serverName' | 'name'>;
 
-/** Deferred MCP invoke wrapper — wire `toolInfo` stays system/`call_tool`; policy keys live in args. */
+/** In-progress deferred calls carry wrapper metadata; their final delta resolves the target. */
 const DEFERRED_CALL_TOOL_NAME = 'call_tool';
 
 function parseDeferredCallToolPolicyTarget(argsText: string): ToolApprovalPolicyTarget | undefined {
@@ -626,9 +816,8 @@ function parseDeferredCallToolPolicyTarget(argsText: string): ToolApprovalPolicy
 }
 
 /**
- * Backend policy key is `(serverName, name)`. Direct MCP calls expose that on
- * `toolInfo`; deferred tools stream as `call_tool` with system toolInfo, so
- * the underlying target is read from the call arguments instead.
+ * Backend policy key is `(serverName, name)`. Direct and resolved deferred calls
+ * expose it on `toolInfo`; unresolved deferred wrappers fall back to their arguments.
  */
 export function resolveToolApprovalPolicyTarget({
   state,
@@ -656,6 +845,19 @@ export function resolveToolApprovalPolicyTarget({
     return parseDeferredCallToolPolicyTarget(toolCall.function.arguments);
   }
   return undefined;
+}
+
+/** Deadline a pending approval stops being answerable; only Code Mode approvals carry one. */
+export function resolveToolApprovalExpiry({
+  state,
+  threadId,
+  toolCallId,
+}: {
+  state: PeerThreadFoldState;
+  threadId: string;
+  toolCallId: string;
+}): string | undefined {
+  return state.threads.get(threadId)?.pendingApprovals.get(toolCallId)?.expiresAt;
 }
 
 function samePolicyTarget(left: ToolApprovalPolicyTarget, right: ToolApprovalPolicyTarget): boolean {
@@ -839,10 +1041,10 @@ function buildThreadAssistantFold(
   state: PeerThreadFoldState,
   threadId: string,
   modelMessageIds?: readonly string[],
-): { parts: AssistantContentPart[]; parallelToolGroups: ParallelToolGroups } {
+): { parts: AssistantContentPart[] } & ToolCallGrouping {
   const bucket = state.threads.get(threadId);
   if (bucket == null) {
-    return { parts: [], parallelToolGroups: {} };
+    return { parts: [], parallelToolGroups: {}, codeModeParents: {}, reasoningStartedAtMs: [] };
   }
 
   const scopedModelIds = threadId === ROOT_THREAD_ID && modelMessageIds != null ? new Set(modelMessageIds) : null;
@@ -852,14 +1054,70 @@ function buildThreadAssistantFold(
 
   const parts: AssistantContentPart[] = [];
   const parallelToolGroups: ParallelToolGroups = {};
+  const codeModeParents: CodeModeParents = {};
+  const reasoningStartedAtMs: number[] = [];
+  const toolCallStartedAt = toolCallStartedAtById(bucket);
+  const timingContext = {
+    toolResults: bucket.toolResults,
+    toolResultCreatedAt: bucket.toolResultCreatedAt,
+    toolCallStartedAt,
+    pendingApprovals: bucket.pendingApprovals,
+    approvalDecisions: bucket.approvalDecisions,
+    pendingResponses: bucket.pendingResponses,
+  };
   // A single tool call can appear in more than one `model.message` event (e.g.
   // once in the paused turn and again in the resumed turn after a tool
   // approval). assistant-ui keys tool parts by `toolCallId` within a message,
   // so emitting the same id twice crashes the render. Collapse duplicates,
   // letting the latest occurrence win while preserving the original position.
   const toolCallIndexById = new Map<string, number>();
-  // Walk insertion order so compaction steps sit before the model message they
-  // prepare for (PreLLM). Scoped builds still filter via model-message pairing.
+  const pushPart = (part: AssistantContentPart, groupId: string): void => {
+    if (part.type === 'tool-call') {
+      const existingIndex = toolCallIndexById.get(part.toolCallId);
+      if (existingIndex != null) {
+        parts[existingIndex] = part;
+        return;
+      }
+      toolCallIndexById.set(part.toolCallId, parts.length);
+      // Only the first occurrence is recorded: when a call is replayed in a later model message, it stays in
+      // the group of the response that originally requested it.
+      parallelToolGroups[part.toolCallId] = groupId;
+    }
+    parts.push(part);
+  };
+  // A call a Code Mode script made is not part of any model response, so it stays out of the parallel groups and
+  // sits right after the exec that ran it (behind that exec's earlier calls), which lets the UI nest it there.
+  const insertCodeModeCall = (part: AssistantContentPart, parentToolCallId: string): boolean => {
+    if (part.type !== 'tool-call') {
+      return false;
+    }
+    const existingIndex = toolCallIndexById.get(part.toolCallId);
+    if (existingIndex != null) {
+      parts[existingIndex] = part;
+      return true;
+    }
+    const parentIndex = toolCallIndexById.get(parentToolCallId);
+    if (parentIndex == null) {
+      return false;
+    }
+    let insertAt = parentIndex + 1;
+    const isSiblingCall = (candidate: AssistantContentPart | undefined): boolean =>
+      candidate?.type === 'tool-call' && codeModeParents[candidate.toolCallId] === parentToolCallId;
+    while (isSiblingCall(parts[insertAt])) {
+      insertAt += 1;
+    }
+    parts.splice(insertAt, 0, part);
+    for (const [toolCallId, index] of toolCallIndexById) {
+      if (index >= insertAt) {
+        toolCallIndexById.set(toolCallId, index + 1);
+      }
+    }
+    toolCallIndexById.set(part.toolCallId, insertAt);
+    codeModeParents[part.toolCallId] = parentToolCallId;
+    return true;
+  };
+  // Walk insertion order so compaction / model-switch steps sit before the model
+  // message they prepare for (PreLLM). Scoped builds still filter via pairing.
   for (const [id, event] of eventsInTimeOrder(bucket)) {
     if (event.type === 'thread.context_compaction_started') {
       if (
@@ -868,6 +1126,7 @@ function buildThreadAssistantFold(
           startedId: id,
           scopedModelIds,
           settledTurnCompletedAtMs: state.settledTurnCompletedAtMs,
+          parentTerminalStatus: state.parentTerminalStatus,
         })
       ) {
         continue;
@@ -876,34 +1135,62 @@ function buildThreadAssistantFold(
       continue;
     }
 
+    if (event.type === EVENT_TYPE.THREAD_SWITCH_MODEL) {
+      if (
+        isInModelMessageScope({
+          bucket,
+          eventId: id,
+          scopedModelIds,
+          settledTurnCompletedAtMs: state.settledTurnCompletedAtMs,
+        })
+      ) {
+        parts.push({ type: 'data', name: EVENT_TYPE.THREAD_SWITCH_MODEL, data: event });
+      }
+      continue;
+    }
+
+    // Calls a Code Mode script made: they arrive on the approval event rather than in a model
+    // message, and render in the exec's own group so they sit with the sandbox call that ran them.
+    const mintedToolCalls = bucket.harnessToolCalls.get(id);
+    if (mintedToolCalls != null && event.type === EVENT_TYPE.TOOL_APPROVAL_REQUIRED) {
+      if (
+        !isInModelMessageScope({
+          bucket,
+          eventId: id,
+          scopedModelIds,
+          settledTurnCompletedAtMs: state.settledTurnCompletedAtMs,
+        })
+      ) {
+        continue;
+      }
+      for (const toolCall of mintedToolCalls) {
+        const part = buildHarnessToolCallPart(toolCall, timingContext);
+        const nested = event.sandboxSourceToolCallId != null && insertCodeModeCall(part, event.sandboxSourceToolCallId);
+        if (!nested) {
+          pushPart(part, id);
+        }
+      }
+      continue;
+    }
+
     if (event.type !== 'model.message' || !modelIdSet.has(id)) {
       continue;
     }
 
-    for (const part of buildAssistantContent(event, {
-      toolResults: bucket.toolResults,
-      pendingApprovals: bucket.pendingApprovals,
-      approvalDecisions: bucket.approvalDecisions,
-      pendingResponses: bucket.pendingResponses,
-    })) {
-      if (part.type === 'tool-call') {
-        const existingIndex = toolCallIndexById.get(part.toolCallId);
-        if (existingIndex != null) {
-          parts[existingIndex] = part;
-          continue;
-        }
-        toolCallIndexById.set(part.toolCallId, parts.length);
-        // Only the first occurrence is recorded: when a call is replayed in a later model message, it stays in
-        // the group of the response that originally requested it.
-        parallelToolGroups[part.toolCallId] = id;
+    const startedAtMs = Date.parse(event.createdAt);
+    for (const part of buildAssistantContent(event, timingContext)) {
+      if (part.type === 'reasoning' && Number.isFinite(startedAtMs)) {
+        reasoningStartedAtMs.push(startedAtMs);
       }
-      parts.push(part);
+      pushPart(part, id);
     }
   }
 
   return {
     parts: attachSubAgentMessages(state, threadId, parts),
     parallelToolGroups,
+    codeModeParents,
+    reasoningStartedAtMs,
   };
 }
 
@@ -913,7 +1200,7 @@ function buildSubThreadMessages(state: PeerThreadFoldState, threadId: string): T
     return [];
   }
 
-  const { parts: content, parallelToolGroups } = buildThreadAssistantFold(state, threadId);
+  const { parts: content, ...grouping } = buildThreadAssistantFold(state, threadId);
   if (content.length === 0) {
     return [];
   }
@@ -921,7 +1208,10 @@ function buildSubThreadMessages(state: PeerThreadFoldState, threadId: string): T
   const custom = {
     ...buildSubAgentCustomMetadata(threadId, bucket),
     // Sub-agent threads render their own message, so they carry their own groups for parallel calls inside them.
-    ...parallelToolGroupsCustom(parallelToolGroups),
+    ...toolCallGroupingCustom(grouping),
+    ...(grouping.reasoningStartedAtMs.length > 0
+      ? { [MESSAGE_CUSTOM_KEY.AGENT_STEP_REASONING_TIMES]: grouping.reasoningStartedAtMs }
+      : {}),
     ...(bucket.pendingApprovals.size > 0 ? toolApprovalMessageCustom(threadId) : {}),
     ...(bucketHasUnresolvedPendingResponses(bucket) ? toolResponseMessageCustom(threadId) : {}),
   };
@@ -959,8 +1249,26 @@ export function buildRootAssistantContentForIds(
 export function buildRootAssistantFoldForIds(
   state: PeerThreadFoldState,
   modelMessageIds: readonly string[],
-): { parts: AssistantContentPart[]; parallelToolGroups: ParallelToolGroups } {
+): { parts: AssistantContentPart[] } & ToolCallGrouping {
   return buildThreadAssistantFold(state, ROOT_THREAD_ID, modelMessageIds);
+}
+
+/**
+ * Drops approvals a finished turn can no longer answer.
+ *
+ * Code Mode cards are minted by the harness rather than named by a model message, so they never
+ * appear in a turn's required actions and only their own outcome retires them. One left behind by
+ * a lost outcome marks every later turn as needing input, since a pending approval is not scoped
+ * to a turn.
+ */
+export function retireHarnessApprovals(state: PeerThreadFoldState): void {
+  for (const bucket of state.threads.values()) {
+    for (const toolCalls of bucket.harnessToolCalls.values()) {
+      for (const toolCall of toolCalls) {
+        bucket.pendingApprovals.delete(toolCall.id);
+      }
+    }
+  }
 }
 
 export function findFirstPendingApprovalThreadId(state: PeerThreadFoldState): string | undefined {
@@ -1012,6 +1320,9 @@ export function recordToolApprovalInFold(
       continue;
     }
     bucket.pendingApprovals.delete(decision.toolCallId);
+    if (!decision.approved && !bucket.toolResultCreatedAt.has(decision.toolCallId)) {
+      bucket.toolResultCreatedAt.set(decision.toolCallId, new Date().toISOString());
+    }
     bucket.approvalDecisions.set(decision.toolCallId, record);
     applied = true;
   }
@@ -1019,6 +1330,9 @@ export function recordToolApprovalInFold(
     return;
   }
   const rootBucket = fold.getOrCreateBucket(ROOT_THREAD_ID);
+  if (!decision.approved && !rootBucket.toolResultCreatedAt.has(decision.toolCallId)) {
+    rootBucket.toolResultCreatedAt.set(decision.toolCallId, new Date().toISOString());
+  }
   rootBucket.approvalDecisions.set(decision.toolCallId, record);
 }
 
@@ -1033,6 +1347,8 @@ export function recordToolResponseInFold(
       continue;
     }
     bucket.toolResults.set(response.toolCallId, response.content);
+    // The answer is applied before the persisted event arrives, so record the local time until that event replaces it.
+    bucket.toolResultCreatedAt.set(response.toolCallId, new Date().toISOString());
     bucket.pendingResponses.delete(response.toolCallId);
     applied = true;
   }
@@ -1041,5 +1357,6 @@ export function recordToolResponseInFold(
   }
   const rootBucket = fold.getOrCreateBucket(ROOT_THREAD_ID);
   rootBucket.toolResults.set(response.toolCallId, response.content);
+  rootBucket.toolResultCreatedAt.set(response.toolCallId, new Date().toISOString());
   rootBucket.pendingResponses.delete(response.toolCallId);
 }

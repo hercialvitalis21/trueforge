@@ -5,7 +5,7 @@ import {
   DEFAULT_PREVIEW_NUMBER_OF_CHARACTERS,
   DEFAULT_TOTAL_TOOL_TOKEN_THRESHOLD,
 } from '../../core/capabilities/builtins/LargeToolResponse';
-import { ModelSchema } from '../../core/llm/model';
+import { ModelDefinitionSchema } from '../../core/llm/model';
 import { ResponseFormatSchema } from '../../core/llm/responseFormat';
 import {
   DEFAULT_DISABLE_TOOLS,
@@ -140,7 +140,9 @@ const SandboxConfigSchema = z
       .string()
       .min(1)
       .optional()
-      .describe('Name of a configured sandbox environment to use. Must exist when set.'),
+      .describe(
+        'Name of a configured sandbox environment to use. Required when sandbox is enabled and the provider supports environments.',
+      ),
   })
   .openapi('SandboxConfig');
 
@@ -188,6 +190,15 @@ const MemoryConfigSchema = z
   })
   .openapi('MemoryConfig');
 
+const ArtifactsConfigSchema = z
+  .object({
+    enabled: z
+      .boolean()
+      .default(false)
+      .describe('Allow the agent to push, pull and list artifacts. Requires the sandbox. Default: false.'),
+  })
+  .openapi('ArtifactsConfig');
+
 export const RuntimeConfigSchema = z
   .object({
     iteration_limit: z
@@ -209,6 +220,7 @@ export const RuntimeConfigSchema = z
     ask_user_questions: AskUserQuestionsConfigSchema.default(() => ({ enabled: true })),
     web_search: WebSearchConfigSchema.default(() => ({ enabled: false })),
     memory: MemoryConfigSchema.default(() => ({ enabled: false })),
+    artifacts: ArtifactsConfigSchema.default(() => ({ enabled: false })),
   })
   .openapi('RuntimeConfig');
 
@@ -252,7 +264,7 @@ const InitialUserMessageSchema = z
 
 export const AgentSpecSchema = z
   .object({
-    model: ModelSchema,
+    model: ModelDefinitionSchema,
     instructions: z
       .string()
       .optional()

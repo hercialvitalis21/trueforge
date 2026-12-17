@@ -3,6 +3,8 @@
 import type * as TrueForge from "../index.js";
 
 export interface ConfigurationManifest {
+    autoModelRouting: TrueForge.AutoModelRoutingConfiguration;
     memory: TrueForge.MemoryConfiguration;
+    models: TrueForge.ModelsConfiguration;
     webSearch: TrueForge.WebSearchConfiguration;
 }

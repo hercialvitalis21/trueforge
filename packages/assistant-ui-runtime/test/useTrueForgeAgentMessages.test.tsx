@@ -671,6 +671,50 @@ describe('useTrueForgeAgentMessages', () => {
     expect(result.current.messages[0]?.role).toBe('user');
   });
 
+  it('keeps the loaded transcript when the thread is selected again', async () => {
+    let hang = false;
+    vi.mocked(loadSessionSnapshot).mockImplementation(() =>
+      hang ? new Promise<SessionSnapshot>(() => undefined) : Promise.resolve(snapshotWithUserTurn('hello')),
+    );
+
+    const { result, rerender } = renderHook(
+      ({ isMain }: { isMain: boolean }) =>
+        useTrueForgeAgentMessages({ server: mockServer, sessionId: 'session-1', isMain }),
+      { initialProps: { isMain: true } },
+    );
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    hang = true;
+    rerender({ isMain: false });
+    rerender({ isMain: true });
+
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.messages.some(message => message.role === 'user')).toBe(true);
+  });
+
+  it('clears the previous server transcript when a replacement server rejects the reload', async () => {
+    const replacementServer = { ...mockServer } as AgentChatServer;
+    vi.mocked(loadSessionSnapshot).mockImplementation(server =>
+      server === mockServer
+        ? Promise.resolve(snapshotWithUserTurn('account A secret'))
+        : Promise.reject(new Error('access denied')),
+    );
+
+    const { result, rerender } = renderHook(
+      ({ server }: { server: AgentChatServer }) => useTrueForgeAgentMessages({ server, sessionId: 'session-1' }),
+      { initialProps: { server: mockServer } },
+    );
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+
+    rerender({ server: replacementServer });
+
+    await waitFor(() =>
+      expect(loadSessionSnapshot).toHaveBeenCalledWith(replacementServer, 'session-1', expect.any(Function)),
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.messages).toEqual([]);
+  });
+
   it('resumes a running turn after load', async () => {
     vi.mocked(resumeTurnStream).mockReturnValue(singleUpdateStream());
     const fold = new PeerThreadFoldState();
@@ -1223,6 +1267,69 @@ describe('useTrueForgeAgentMessages', () => {
     await act(async () => {
       releaseSecondStream?.();
       await secondSend;
+    });
+  });
+
+  it('restores isRunning when turn.update running and content land in the same frame after a pause', async () => {
+    let resumeStream: (() => void) | undefined;
+    let releaseStream: (() => void) | undefined;
+    let nextAnimationFrame = 1;
+    const animationFrames = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal(
+      'requestAnimationFrame',
+      vi.fn((callback: FrameRequestCallback) => {
+        const frame = nextAnimationFrame++;
+        animationFrames.set(frame, callback);
+        return frame;
+      }),
+    );
+    vi.stubGlobal(
+      'cancelAnimationFrame',
+      vi.fn((frame: number) => animationFrames.delete(frame)),
+    );
+    const flushFrames = async () => {
+      const callbacks = [...animationFrames.values()];
+      animationFrames.clear();
+      await act(async () => {
+        for (const callback of callbacks) {
+          callback(performance.now());
+        }
+      });
+    };
+    vi.mocked(streamTurnContent).mockReturnValueOnce(
+      (async function* () {
+        yield { content: [], turnState: { status: 'paused' as const } };
+        await new Promise<void>(resolve => {
+          resumeStream = resolve;
+        });
+        yield { content: [], turnState: { status: 'running' as const } };
+        // Model content follows the running update with no turnState of its own.
+        yield { content: [{ type: 'text' as const, text: 'Good pick.' }] };
+        await new Promise<void>(resolve => {
+          releaseStream = resolve;
+        });
+      })(),
+    );
+
+    const { result } = renderHook(() => useTrueForgeAgentMessages({ server: mockServer, sessionId: 'session-1' }));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    const send = result.current.sendTurn({ userMessage: 'Ask me a question' });
+    await waitFor(() => expect(streamTurnContent).toHaveBeenCalledTimes(1));
+    await flushFrames();
+    expect(result.current.isRunning).toBe(false);
+
+    await act(async () => {
+      resumeStream?.();
+    });
+    await waitFor(() => expect(animationFrames.size).toBeGreaterThan(0));
+    await flushFrames();
+
+    expect(result.current.isRunning).toBe(true);
+
+    await act(async () => {
+      releaseStream?.();
+      await send;
     });
   });
 

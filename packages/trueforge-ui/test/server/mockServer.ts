@@ -3,11 +3,16 @@ import type {
   AgentMetricsServer,
   AgentSessionsServer,
   AgentUIServer,
+  ArtifactServer,
   CatalogServer,
   SandboxEnvironmentServer,
   ScheduleServer,
 } from '@/server/types.js';
 import { allSettingsSections } from './settingsCapabilityFixture.js';
+
+export const autoNotConfigured: AgentBuilderCapabilitiesResponse['data']['autoModelRouting'] = {
+  status: 'not_supported',
+};
 
 export const tenantSessionSharing: AgentBuilderCapabilitiesResponse['data']['sessionSharing'] = {
   granularity: 'tenant',
@@ -79,6 +84,18 @@ export function createMockSandboxEnvironmentServer(
   };
 }
 
+export function createMockArtifactServer(overrides: Partial<ArtifactServer> = {}): ArtifactServer {
+  return {
+    listArtifacts: async () => ({ data: [] }),
+    listSessionArtifacts: async () => [],
+    getArtifact: unavailable,
+    listArtifactFiles: async () => [],
+    updateArtifact: unavailable,
+    readArtifactFile: unavailable,
+    ...overrides,
+  };
+}
+
 export function createMockAgentMetricsServer(overrides: Partial<AgentMetricsServer> = {}): AgentMetricsServer {
   return {
     getCharts: async () => [],
@@ -106,6 +123,7 @@ export function createMockAgentUIServer(overrides: Partial<AgentUIServer> = {}):
         sandbox: { enabled: true, environments: { enabled: true } },
         skill: { enabled: true },
         settings: allSettingsSections(true),
+        autoModelRouting: { status: 'disabled' },
         sessionSharing: tenantSessionSharing,
       },
     }),

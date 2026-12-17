@@ -3,6 +3,7 @@
 import React, { cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
+import { shellRailTooltipClassName } from '../lib/buttonClasses.js';
 import { cn } from '../lib/cn.js';
 import { themePortalRoot } from '../lib/themePortalRoot.js';
 
@@ -37,13 +38,17 @@ function interactiveBridgeStyle(side: TooltipSide): React.CSSProperties {
 
 export type TooltipSide = 'top' | 'bottom' | 'left' | 'right';
 
+/** For top/bottom tooltips: centre on the trigger, or line the popup's left edge up with the trigger's. */
+export type TooltipAlign = 'center' | 'start';
+
 function isVerticalSide(side: TooltipSide): side is 'top' | 'bottom' {
   return side === 'top' || side === 'bottom';
 }
 
-function tooltipTransform(side: TooltipSide): string {
-  if (side === 'bottom') return 'translate(-50%, 0)';
-  if (side === 'top') return 'translate(-50%, -100%)';
+function tooltipTransform({ side, align }: { side: TooltipSide; align: TooltipAlign }): string {
+  const x = align === 'start' ? '0' : '-50%';
+  if (side === 'bottom') return `translate(${x}, 0)`;
+  if (side === 'top') return `translate(${x}, -100%)`;
   if (side === 'right') return 'translate(0, -50%)';
   return 'translate(-100%, -50%)';
 }
@@ -123,6 +128,40 @@ export function clampEdgeTooltip({
   return { top: nextTop, left: nextLeft };
 }
 
+/**
+ * Prefer the requested edge; flip only when that side overflows and the other fits.
+ * `left` is the inner edge for the chosen side (same contract as clampEdgeTooltip).
+ */
+export function resolveHorizontalTooltipSide({
+  preferredSide,
+  anchorLeft,
+  anchorRight,
+  width,
+  viewportWidth,
+  pad = TOOLTIP_VIEWPORT_PAD,
+  gap = TOOLTIP_GAP,
+}: {
+  preferredSide: 'left' | 'right';
+  anchorLeft: number;
+  anchorRight: number;
+  width: number;
+  viewportWidth: number;
+  pad?: number;
+  gap?: number;
+}): { side: 'left' | 'right'; left: number } {
+  const rightLeft = anchorRight + gap;
+  const leftLeft = anchorLeft - gap;
+  const fitsRight = width <= 0 || rightLeft + width <= viewportWidth - pad;
+  const fitsLeft = width <= 0 || leftLeft - width >= pad;
+
+  if (preferredSide === 'right') {
+    if (fitsRight || !fitsLeft) return { side: 'right', left: rightLeft };
+    return { side: 'left', left: leftLeft };
+  }
+  if (fitsLeft || !fitsRight) return { side: 'left', left: leftLeft };
+  return { side: 'right', left: rightLeft };
+}
+
 function hasTooltipContent(content: React.ReactNode): boolean {
   if (content == null || content === false) return false;
   if (typeof content === 'string') return content.trim().length > 0;
@@ -140,14 +179,26 @@ export type TooltipProps = {
   className?: string;
   triggerClassName?: string;
   side?: TooltipSide;
+  align?: TooltipAlign;
   dismissOnClick?: boolean;
   followCursor?: boolean;
   /** When set, tooltip is pinned to these viewport coords instead of the trigger. */
   anchor?: TooltipAnchor | null;
+  /**
+   * When set, place relative to this element instead of the hover trigger.
+   * Useful when the trigger is a text column but the tip should clear trailing row controls.
+   */
+  positionRef?: React.RefObject<Element | null>;
   /** Controls visibility when provided; otherwise hover/focus owns it. */
   open?: boolean;
   /** When true (default) the tooltip stays open while the cursor is inside the popup. */
   interactive?: boolean;
+  /** Forwarded to the trigger so a wrapping tooltip can still be a menu button. */
+  'aria-controls'?: string;
+  'aria-expanded'?: boolean;
+  'aria-haspopup'?: 'dialog' | 'menu' | boolean;
+  onKeyDown?: React.KeyboardEventHandler<Element>;
+  onClick?: React.MouseEventHandler<Element>;
 };
 
 export function Tooltip({
@@ -156,11 +207,18 @@ export function Tooltip({
   className,
   triggerClassName,
   side = 'top',
+  align = 'center',
   dismissOnClick = true,
   followCursor = false,
   anchor = null,
+  positionRef,
   open,
   interactive = true,
+  'aria-controls': ariaControls,
+  'aria-expanded': ariaExpanded,
+  'aria-haspopup': ariaHaspopup,
+  onKeyDown,
+  onClick,
 }: TooltipProps) {
   const [uncontrolledVisible, setUncontrolledVisible] = useState(false);
   const visible = open ?? uncontrolledVisible;
@@ -169,6 +227,8 @@ export function Tooltip({
     if (!controlled) setUncontrolledVisible(next);
   };
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  // Horizontal placement may flip after measure; transform must follow the resolved side.
+  const [placedSide, setPlacedSide] = useState<TooltipSide>(side);
   const triggerWrapRef = useRef<HTMLSpanElement>(null);
   const tooltipRef = useRef<HTMLSpanElement>(null);
   const cursorXRef = useRef<number | null>(null);
@@ -219,18 +279,26 @@ export function Tooltip({
 
   placeRef.current = () => {
     const trigger = triggerWrapRef.current;
+    const positionEl = positionRef?.current ?? trigger;
     let next: { top: number; left: number } | null = null;
+    let anchorRect: DOMRect | null = null;
     if (anchor != null) {
       next = {
         top: side === 'bottom' ? anchor.top + TOOLTIP_GAP : anchor.top - TOOLTIP_GAP,
         left: anchor.left,
       };
-    } else if (trigger) {
-      const rect = trigger.getBoundingClientRect();
+    } else if (positionEl) {
+      const rect = positionEl.getBoundingClientRect();
+      anchorRect = rect;
       next = isVerticalSide(side)
         ? {
             top: side === 'bottom' ? rect.bottom + TOOLTIP_GAP : rect.top - TOOLTIP_GAP,
-            left: followCursor && cursorXRef.current != null ? cursorXRef.current : rect.left + rect.width / 2,
+            left:
+              followCursor && cursorXRef.current != null
+                ? cursorXRef.current
+                : align === 'start'
+                  ? rect.left
+                  : rect.left + rect.width / 2,
           }
         : {
             top: rect.top + rect.height / 2,
@@ -240,6 +308,7 @@ export function Tooltip({
     if (next == null) return;
     const tooltipEl = tooltipRef.current;
     if (tooltipEl == null) {
+      setPlacedSide(side);
       setPos(next);
       return;
     }
@@ -250,12 +319,34 @@ export function Tooltip({
       viewportWidth: window.innerWidth,
       viewportHeight: window.innerHeight,
     };
-    setPos(isVerticalSide(side) ? clampCenteredTooltip({ ...size, side }) : clampEdgeTooltip({ ...size, side }));
+    if (!isVerticalSide(side)) {
+      let edgeSide: 'left' | 'right' = side;
+      if (anchorRect != null) {
+        const resolved = resolveHorizontalTooltipSide({
+          preferredSide: side,
+          anchorLeft: anchorRect.left,
+          anchorRight: anchorRect.right,
+          width: size.width,
+          viewportWidth: size.viewportWidth,
+        });
+        edgeSide = resolved.side;
+        next = { top: next.top, left: resolved.left };
+      }
+      setPlacedSide(edgeSide);
+      setPos(clampEdgeTooltip({ ...size, left: next.left, top: next.top, side: edgeSide }));
+      return;
+    }
+    setPlacedSide(side);
+    // The clamp works on the centre, so an edge-aligned popup is clamped as its centre and shifted back.
+    const shift = align === 'start' ? size.width / 2 : 0;
+    const clamped = clampCenteredTooltip({ ...size, left: size.left + shift, side });
+    setPos({ top: clamped.top, left: clamped.left - shift });
   };
 
   useLayoutEffect(() => {
     if (!visible) {
       setPos(null);
+      setPlacedSide(side);
       return;
     }
 
@@ -267,13 +358,20 @@ export function Tooltip({
       window.removeEventListener('scroll', update, true);
       window.removeEventListener('resize', update);
     };
-  }, [anchor, followCursor, visible, side, content]);
+  }, [anchor, followCursor, positionRef, visible, side, align, content]);
 
   if (!isValidElement(children)) return children;
 
   type AnyProps = React.HTMLAttributes<Element>;
   const p = children.props as AnyProps;
   const child = cloneElement(children as React.ReactElement<AnyProps>, {
+    ...(ariaControls === undefined ? {} : { 'aria-controls': ariaControls }),
+    ...(ariaExpanded === undefined ? {} : { 'aria-expanded': ariaExpanded }),
+    ...(ariaHaspopup === undefined ? {} : { 'aria-haspopup': ariaHaspopup }),
+    onKeyDown(e: React.KeyboardEvent<Element>) {
+      onKeyDown?.(e);
+      (p.onKeyDown as ((e: React.KeyboardEvent<Element>) => void) | undefined)?.(e);
+    },
     onMouseEnter(e: React.MouseEvent<Element>) {
       if (followCursor) cursorXRef.current = e.clientX;
       if (interactive) {
@@ -310,6 +408,7 @@ export function Tooltip({
     },
     onClick(e: React.MouseEvent<Element>) {
       if (dismissOnClick) hide();
+      onClick?.(e);
       (p.onClick as ((e: React.MouseEvent<Element>) => void) | undefined)?.(e);
     },
   });
@@ -323,12 +422,13 @@ export function Tooltip({
             style={{
               top: pos?.top ?? 0,
               left: pos?.left ?? 0,
-              transform: tooltipTransform(side),
+              transform: tooltipTransform({ side: placedSide, align }),
               visibility: pos == null ? 'hidden' : undefined,
             }}
             className={cn(
               interactive ? 'pointer-events-auto' : 'pointer-events-none',
-              'fixed z-[200] max-w-[calc(100vw-1rem)]',
+              // Menus sit at z-200 and their submenus at z-210, so a chip tip would paint behind an open panel.
+              'fixed z-[220] max-w-[calc(100vw-1rem)]',
               'whitespace-nowrap rounded bg-card-bg px-2 py-1 text-xs text-text-primary shadow-md',
               className,
             )}
@@ -350,7 +450,7 @@ export function Tooltip({
             }
           >
             {interactive ? (
-              <span aria-hidden className="pointer-events-auto absolute" style={interactiveBridgeStyle(side)} />
+              <span aria-hidden className="pointer-events-auto absolute" style={interactiveBridgeStyle(placedSide)} />
             ) : null}
             {content}
           </span>,
@@ -406,6 +506,23 @@ export function LightTooltip({
       open={open}
       interactive={interactive}
     >
+      {children}
+    </Tooltip>
+  );
+}
+
+/** Icon-rail label: pill tooltip (default right). */
+export function RailTooltip({
+  content,
+  children,
+  side = 'right',
+}: {
+  content: React.ReactNode;
+  children: React.ReactElement;
+  side?: TooltipSide;
+}) {
+  return (
+    <Tooltip content={content} side={side} interactive={false} className={shellRailTooltipClassName}>
       {children}
     </Tooltip>
   );

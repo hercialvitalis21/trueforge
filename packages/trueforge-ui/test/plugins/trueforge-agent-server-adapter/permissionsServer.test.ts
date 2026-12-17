@@ -9,8 +9,8 @@ describe('createHarnessPermissionsServer', () => {
     const fetchMock: typeof fetch = vi.fn(async (input, init) => {
       expect(String(input)).toBe('https://trueforge.test/api/internal/list-permissions');
       expect(init?.method).toBe('POST');
-      expect(init?.body).toBe(JSON.stringify({ resource_type: 'agent', resource_ids: ['agent-1'] }));
-      return Response.json({ data: { type: 'agent', permissions: { 'agent-1': ['USE'] } } });
+      expect(init?.body).toBe(JSON.stringify({ resources: [{ resource_type: 'agent', resource_ids: ['agent-1'] }] }));
+      return Response.json({ data: [{ type: 'agent', permissions: { 'agent-1': ['USE'] } }] });
     });
     const server = createHarnessPermissionsServer({
       baseUrl: 'https://trueforge.test',
@@ -23,12 +23,34 @@ describe('createHarnessPermissionsServer', () => {
     });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
+
+  it('delegates artifact requests to the SDK', async () => {
+    const fetchMock: typeof fetch = vi.fn(async (_input, init) => {
+      expect(init?.body).toBe(
+        JSON.stringify({ resources: [{ resource_type: 'artifact', resource_ids: ['artifact-1'] }] }),
+      );
+      return Response.json({ data: [{ type: 'artifact', permissions: { 'artifact-1': ['READ', 'WRITE'] } }] });
+    });
+    const server = createHarnessPermissionsServer({
+      baseUrl: 'https://trueforge.test',
+      token: 'test-token',
+      fetch: fetchMock,
+    });
+
+    await expect(server.listPermissions({ resourceType: 'artifact', resourceIds: ['artifact-1'] })).resolves.toEqual({
+      data: { type: 'artifact', permissions: { 'artifact-1': ['READ', 'WRITE'] } },
+    });
+  });
 });
 
 describe('createTrueForgeAgentUIServer permissions', () => {
   it('enables Harness permissions by default', () => {
     const server = createTrueForgeAgentUIServer({ fetch: vi.fn() });
     expect(server.permissions?.listPermissions).toEqual(expect.any(Function));
+  });
+
+  it('attaches the built-in artifacts port by default', () => {
+    expect(createTrueForgeAgentUIServer({ fetch: vi.fn() }).artifacts?.listArtifacts).toEqual(expect.any(Function));
   });
 
   it('preserves an explicit permissions port', () => {

@@ -19,11 +19,35 @@ export type DropdownMenuProps = {
   lockScroll?: boolean;
   /** Capture-phase outside click. Needed when a parent menu stops mousedown bubbling. */
   captureOutsideClick?: boolean;
+  /** Close when keyboard focus moves outside the menu and any portaled nested menus it opened. */
+  closeOnFocusOutside?: boolean;
 };
 
 // Returns true if the click was on the menu surface, not its contents or scrollbar.
 export function isSurfaceClick(event: React.MouseEvent<HTMLElement>): boolean {
   return event.target === event.currentTarget;
+}
+
+/**
+ * When a nested menu is portaled outside this menu's DOM, we walk from it back to the row whose
+ * `aria-controls` names it, so focus inside a submenu still counts as inside the parent menu.
+ */
+function isWithinMenuTree({ target, roots }: { target: Node; roots: (HTMLElement | null)[] }): boolean {
+  const seen = new Set<Element>();
+  let node: Node | null = target;
+  while (node != null) {
+    const current: Node = node;
+    if (roots.some(root => root?.contains(current))) return true;
+    const start = current instanceof Element ? current : current.parentElement;
+    const menu = start?.closest('[role="menu"][id]');
+    if (menu == null || seen.has(menu)) return false;
+    seen.add(menu);
+    node =
+      Array.from(document.querySelectorAll('[aria-controls]')).find(
+        el => el.getAttribute('aria-controls') === menu.id,
+      ) ?? null;
+  }
+  return false;
 }
 
 export function DropdownMenu({
@@ -38,6 +62,7 @@ export function DropdownMenu({
   closeOnClick = true,
   lockScroll = false,
   captureOutsideClick = false,
+  closeOnFocusOutside = false,
 }: DropdownMenuProps) {
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
@@ -93,6 +118,18 @@ export function DropdownMenu({
   }, [captureOutsideClick, open, setOpen]);
 
   useEffect(() => {
+    if (!open || !closeOnFocusOutside) return;
+    const handler = (e: FocusEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (isWithinMenuTree({ target, roots: [containerRef.current, menuRef.current] })) return;
+      setOpen(false);
+    };
+    document.addEventListener('focusin', handler);
+    return () => document.removeEventListener('focusin', handler);
+  }, [closeOnFocusOutside, open, setOpen]);
+
+  useEffect(() => {
     if (!open || !lockScroll) return;
     const block = (event: Event) => {
       const target = event.target;
@@ -115,7 +152,9 @@ export function DropdownMenu({
     }
     if (pos == null || focusedOpenRef.current) return;
     const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])');
-    first?.focus();
+    // Move focus into the portaled menu even when it has no menuitem (e.g. share panel) so Escape
+    // closes this menu instead of bubbling to an ancestor panel like FilePreviewPanel.
+    (first ?? menuRef.current)?.focus();
     focusedOpenRef.current = true;
   }, [open, pos]);
 
@@ -134,6 +173,19 @@ export function DropdownMenu({
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') {
         return;
       }
+
+      // Submenus may portal a search field / listbox outside this menu — leave those keys alone.
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        active.closest('input, textarea, select, [contenteditable="true"], [role="listbox"], [role="combobox"]') != null
+      ) {
+        return;
+      }
+
+      // Focus inside a portaled nested menu belongs to that panel, not to this menu's rows.
+      const activeMenu = active instanceof HTMLElement ? active.closest('[role="menu"]') : null;
+      if (activeMenu != null && activeMenu !== menuRef.current) return;
 
       const items = Array.from(
         menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [],
@@ -177,6 +229,7 @@ export function DropdownMenu({
             ref={menuRef}
             id={menuId}
             role="menu"
+            tabIndex={-1}
             style={{
               top: pos.top,
               left: pos.left,

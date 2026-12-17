@@ -31,14 +31,16 @@ export function isAuthRequired(response: ListToolsResponse | CallToolResponse): 
 
 export interface ListToolsResolvedResponse {
   result: { tools: AgentToolSchema[] };
-  wasInitialized: MCPServerInitInfo | undefined;
+  // Set only when this call opened the connection; undefined when it reused an open one.
+  newConnectionInfo: MCPServerInitInfo | undefined;
 }
 
 export type ListToolsResponse = ListToolsResolvedResponse | AuthRequiredResponse;
 
 export interface CallToolResolvedResponse {
   result: CallToolResult;
-  wasInitialized: MCPServerInitInfo | undefined;
+  // Set only when this call opened the connection; undefined when it reused an open one.
+  newConnectionInfo: MCPServerInitInfo | undefined;
   // Set to true on the call that created the sandbox; emits `sandbox.created` upstream.
   sandboxCreated?: boolean | undefined;
   // Set on every sandbox-backed call; used for tracing.
@@ -85,7 +87,7 @@ export function isCallToolResponseResult(response: CallToolResponse): response i
 
 type CallToolResultMetadata = Omit<CallToolResolvedResponse, 'result'>;
 
-const EMPTY_METADATA: CallToolResultMetadata = { wasInitialized: undefined };
+const EMPTY_METADATA: CallToolResultMetadata = { newConnectionInfo: undefined };
 
 export function toolResultResponse(params: {
   text: string;
@@ -97,6 +99,13 @@ export function toolResultResponse(params: {
     ...EMPTY_METADATA,
     ...params.overrides,
   };
+}
+
+/** Per-call context the agent loop knows and the tool does not. */
+export interface ToolCallContext {
+  approvalDecision?: ApprovalDecision | undefined;
+  toolCallId: string;
+  threadId: string;
 }
 
 /** Narrow public MCP server contract. Private implementations may expose additional members. */
@@ -115,16 +124,20 @@ export interface IToolSet {
 
   listTools(): Promise<ListToolsResponse>;
 
-  callTool(params: CallToolRequest['params'], approvalDecision?: ApprovalDecision): Promise<CallToolResponse>;
+  callTool(params: CallToolRequest['params'], context?: ToolCallContext): Promise<CallToolResponse>;
 
   toolCallInfo(params: CallToolRequest['params'], resolveUnderlyingTool?: boolean): Promise<InternalToolCallInfo>;
+
+  /** In-memory tool call info without triggering `listTools()` or approval/auth lookups. */
+  identifyToolCall(params: CallToolRequest['params']): Promise<InternalToolCallInfo>;
 
   // Existing synchronous Code Mode allow-list. Optional implementations fall
   // back to the current unrestricted envelope; callTool still enforces policy.
   getAllowedToolNamesForSandbox?(): string[] | undefined;
 
-  // Per-tool approval policies. User MCP tool sets record and expose policies;
-  // system tool sets are never approval-gated and implement these as no-ops.
+  // True when tools can be approval-gated and the policy methods below record
+  // policies. Local tool sets never require approval and implement them as no-ops.
+  readonly supportsApprovals: boolean;
   setApprovalPolicy(toolName: string, policy: ToolApprovalPolicy): void;
   getApprovalPolicies(): Record<string, ToolApprovalPolicy>;
   hasApplicableApprovalPolicy(toolName: string): boolean;
@@ -139,7 +152,7 @@ export interface ToolSource {
 
   listTools(): Promise<ListToolsResolvedResponse | AuthRequiredResponse>;
 
-  callTool(params: CallToolRequest['params'], approvalDecision?: ApprovalDecision): Promise<CallToolResponse>;
+  callTool(params: CallToolRequest['params'], context?: ToolCallContext): Promise<CallToolResponse>;
 
   toolCallInfo(params: CallToolRequest['params'], resolveUnderlyingTool?: boolean): Promise<InternalToolCallInfo>;
 }

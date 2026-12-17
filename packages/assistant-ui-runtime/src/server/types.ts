@@ -23,10 +23,20 @@ export interface ProviderEntry {
   logo?: string;
 }
 
+/** A kind of task Auto routing matches a model to, simplest first. */
+export type AutoRoutingCategory = 'basic' | 'standard' | 'advanced' | 'frontier';
+
+/** Whether Auto may route to a model, and for which categories. */
+export type ModelAutoRouting =
+  | { supported: true; enabled: boolean; categories: AutoRoutingCategory[] }
+  | { supported: false; unsupportedReason: string };
+
 export interface ModelProperties {
   reasoningEfforts?: string[];
   contextLength?: number;
   maxOutputTokens?: number;
+  /** Omitted when the host does not report Auto routing support. */
+  autoRouting?: ModelAutoRouting;
 }
 
 /** Model selector row. Host extends for apiModel, modelId, etc. */
@@ -121,10 +131,20 @@ export interface ModelParams {
   parallelToolCalls?: boolean;
 }
 
-export interface Model {
+/** A single model, always used as given. */
+export interface FixedModel {
+  type: 'fixed';
   name: string;
   params?: ModelParams;
 }
+
+/** The server picks among `candidateModels` (account/model names) for each turn. */
+export interface AutoModel {
+  type: 'auto';
+  candidateModels: string[];
+}
+
+export type Model = FixedModel | AutoModel;
 
 export interface AgentCapabilityConfig {
   enabled?: boolean;
@@ -159,6 +179,7 @@ export interface AgentRuntimeConfig {
   askUserQuestions?: AgentCapabilityConfig;
   webSearch?: AgentCapabilityConfig;
   memory?: AgentCapabilityConfig;
+  artifacts?: AgentCapabilityConfig;
 }
 
 export function readDraftTrueforgeEnabled(config: AgentRuntimeConfig | undefined): boolean | undefined {
@@ -314,7 +335,12 @@ export const TOOL_APPROVAL_POLICY_ACTION_TYPE = {
 // ---------------------------------------------------------------------------
 
 export type UserMessageContent =
-  string | ({ type: 'text'; text: string } | { type: 'file'; name: string; data: string })[];
+  | string
+  | (
+      | { type: 'text'; text: string }
+      | { type: 'file'; name: string; data: string }
+      | { type: 'artifact'; name: string; artifactId: string }
+    )[];
 
 export interface UserMessage {
   type: typeof EVENT_TYPE.USER_MESSAGE;
@@ -584,6 +610,8 @@ export interface SettingsCapability {
   sandboxProviders?: SettingsCapabilitySection;
   webSearch?: SettingsCapabilitySection;
   memoryProviders?: SettingsCapabilitySection;
+  autoModelRouting?: SettingsCapabilitySection;
+  decisionModels?: SettingsCapabilitySection;
 }
 
 /**
@@ -601,6 +629,18 @@ export interface AgentBuilderCapabilitiesResponse {
     webSearch?: { enabled: boolean; reason?: string };
     /** Absent when the host does not offer memory, which hides memory settings; `reason` explains a locked toggle. */
     memory?: { enabled: boolean; reason?: string };
+    /**
+     * `not_supported` when the host does not set up auto model routing, which hides Auto and its settings switch.
+     * `disabled` shows Auto as unselectable with `reason`; `enabled` when the tenant allows it and the user has the
+     * models it picks from.
+     */
+    autoModelRouting: { status: 'not_supported' | 'disabled' | 'enabled'; reason?: string };
+    /**
+     * `not_supported` when the `ARTIFACTS` feature flag is off or unset, which hides Artifacts chrome.
+     * `disabled` when the feature flag is on but Artifacts cannot run (e.g. no sandbox), with `reason`;
+     * `enabled` when the feature flag is on and a sandbox is available.
+     */
+    artifacts?: { status: 'not_supported' | 'disabled' | 'enabled'; reason?: string };
     /** Finest supported sharing scope; `subject` allows invite-by-user as well as tenant-wide sharing. */
     sessionSharing: { granularity: 'tenant' | 'subject' };
   };
@@ -1051,6 +1091,62 @@ export interface MemoryCatalogServer<
   updateMemoryProvider(req: TUpdate): Promise<TProvider>;
 }
 
+// ---------------------------------------------------------------------------
+// Decision model — classifies tasks for Auto; public rows omit the key
+// ---------------------------------------------------------------------------
+
+/** `custom` is any OpenAI-compatible Decisions API endpoint. */
+export type DecisionModelType = 'openai' | 'custom';
+
+/** A well-known type with its preset models, or the `custom` sentinel (no presets) for a user-supplied endpoint. */
+export interface DecisionModelCatalogEntry {
+  type: DecisionModelType;
+  name: string;
+  models: { modelId: string }[];
+  logo?: string;
+}
+
+/** A configured decision model. No raw `apiKey`. */
+export interface DecisionModelBase {
+  /** Unique within the tenant; the identity used to edit, make default, and delete. */
+  name: string;
+  type: DecisionModelType;
+  modelId: string;
+  baseUrl?: string;
+  /** Auto routes with the default decision model; at most one per tenant. */
+  isDefault: boolean;
+}
+
+export interface CreateDecisionModelRequest {
+  name: string;
+  type: DecisionModelType;
+  modelId: string;
+  /** Required for `custom`; for `openai`, omit to use OpenAI's endpoint. */
+  baseUrl?: string;
+  apiKey: string;
+}
+
+/** Full replace keyed by `name`. */
+export interface UpdateDecisionModelRequest {
+  name: string;
+  type: DecisionModelType;
+  modelId: string;
+  baseUrl?: string;
+  /** Omit to keep the existing key; send a value to set/rotate. */
+  apiKey?: string;
+}
+
+export interface DecisionModelCatalogServer {
+  getDecisionModelCatalog(): Promise<DecisionModelCatalogEntry[]>;
+  listDecisionModels(): Promise<DecisionModelBase[]>;
+  createDecisionModel(req: CreateDecisionModelRequest): Promise<DecisionModelBase>;
+  updateDecisionModel(req: UpdateDecisionModelRequest): Promise<DecisionModelBase>;
+  /** Moves the tenant's default to this decision model. */
+  setDefaultDecisionModel(req: { name: string }): Promise<DecisionModelBase>;
+  /** The default decision model cannot be deleted; another must become the default first. */
+  deleteDecisionModel(req: { name: string }): Promise<void>;
+}
+
 /** Host-facing selector / compose aliases (trueforge-ui public names). */
 export type ModelSelection = ModelSelectorEntry;
 export type AgentSkill = SkillSelectorEntry;
@@ -1070,6 +1166,7 @@ export interface CatalogServer<
   TSandboxCatalog extends SandboxCatalogServer = SandboxCatalogServer,
   TWebSearchCatalog extends WebSearchCatalogServer = WebSearchCatalogServer,
   TMemoryCatalog extends MemoryCatalogServer = MemoryCatalogServer,
+  TDecisionModelCatalog extends DecisionModelCatalogServer = DecisionModelCatalogServer,
 > {
   modelCatalog: TModelCatalog;
   connectorCatalog: TConnectorCatalog;
@@ -1081,6 +1178,8 @@ export interface CatalogServer<
   webSearchCatalog?: TWebSearchCatalog;
   /** Optional — omit when the host has no memory provider settings surface. */
   memoryCatalog?: TMemoryCatalog;
+  /** Optional — omit when the host has no decision model settings surface. */
+  decisionModelCatalog?: TDecisionModelCatalog;
 }
 
 /** One tenant-wide switch. */
@@ -1088,16 +1187,25 @@ export interface TenantConfigurationSwitch {
   enabled: boolean;
 }
 
+/** Auto mode's switch plus the models an admin lets it pick from. */
+export interface TenantAutoModelRouting extends TenantConfigurationSwitch {
+  /** Full model names (account/model) Auto may pick from. Empty until models are chosen. */
+  candidateModels: string[];
+}
+
 /** Tenant-wide feature switches an admin controls, independent of any provider catalog. */
 export interface TenantConfiguration {
   webSearch: TenantConfigurationSwitch;
   memory: TenantConfigurationSwitch;
+  autoModelRouting: TenantAutoModelRouting;
 }
 
 export interface UpdateTenantConfigurationRequest {
   /** Omit a switch to leave it as stored. */
   webSearch?: TenantConfigurationSwitch;
   memory?: TenantConfigurationSwitch;
+  /** Fields left out keep their stored value. */
+  autoModelRouting?: { enabled?: boolean; candidateModels?: string[] };
 }
 
 /**
@@ -1369,12 +1477,63 @@ export interface SandboxEnvironmentServer<TEnvironment extends SandboxEnvironmen
 }
 
 // ---------------------------------------------------------------------------
+// Artifacts — versioned, shareable outputs that outlive the session sandbox
+// ---------------------------------------------------------------------------
+
+export interface Artifact {
+  /** Stable identifier used in URLs. Must not contain `-`. */
+  id: string;
+  name: string;
+  createdBySubject: Subject;
+  createdAt: string;
+  updatedAt: string;
+  /** Describes the latest version; list and session list responses carry it too. */
+  filesMetadata: {
+    /** True when the latest version is a folder; a single top-level file is false. */
+    isDir: boolean;
+    /** Total size in bytes of the latest version's files. */
+    sizeBytes: number;
+    /** File to render first, relative to the artifact files. */
+    entryPoint: string;
+  };
+}
+
+/** One entry of a folder artifact's latest version; listings are one level deep. */
+export interface ArtifactFile {
+  /** Path relative to the artifact files; folders end with `/`. */
+  path: string;
+  isDir: boolean;
+  /** Size in bytes; null for folders. */
+  size: number | null;
+  /** ISO-8601 modification time; null for folders. */
+  lastModified: string | null;
+}
+
+export interface ListArtifactsParams extends Pick<PageParams, 'limit' | 'pageToken'> {
+  /** Case-insensitive substring match on name. */
+  name?: string;
+}
+
+export interface ArtifactServer<TArtifact extends Artifact = Artifact> {
+  /** Artifacts the caller can read, most recently updated first. */
+  listArtifacts(req?: ListArtifactsParams): Promise<ListResult<TArtifact>>;
+  /** Artifacts with a version created in the session, most recently updated first. Not paginated. */
+  listSessionArtifacts(req: { sessionId: string }): Promise<TArtifact[]>;
+  getArtifact(req: { id: string }): Promise<Artifact>;
+  /** One folder level of the latest version; `path` is a folder relative to the artifact files, default the top level. */
+  listArtifactFiles(req: { id: string; path?: string }): Promise<ArtifactFile[]>;
+  updateArtifact(req: { id: string; name: string }): Promise<TArtifact>;
+  /** Reads the latest version. Without `path`, reads the file of a single-file artifact; a folder needs a `path`. */
+  readArtifactFile(req: { id: string; path?: string }): Promise<Blob>;
+}
+
+// ---------------------------------------------------------------------------
 // Permissions — optional resource mutation grants
 // ---------------------------------------------------------------------------
 
-export type PermissionResourceType = 'agent' | 'schedule' | 'session' | 'tenant' | 'sandbox_environment';
+export type PermissionResourceType = 'agent' | 'schedule' | 'session' | 'tenant' | 'sandbox_environment' | 'artifact';
 
-export type ResourcePermission = 'USE' | 'MANAGE' | 'DELETE' | 'CREATE';
+export type ResourcePermission = 'READ' | 'WRITE' | 'USE' | 'MANAGE' | 'DELETE' | 'CREATE';
 
 export interface ListPermissionsRequest {
   resourceType: PermissionResourceType;
@@ -1429,6 +1588,43 @@ export interface SessionAccessServer {
 }
 
 // ---------------------------------------------------------------------------
+// Artifact access — share an artifact with subjects and per-subject roles
+// ---------------------------------------------------------------------------
+
+export type ArtifactAccessRole = 'artifact-viewer' | 'artifact-editor' | 'artifact-manager';
+
+export type ArtifactAccessSubjectType = 'user' | 'team' | 'virtual_account' | 'tenant';
+
+export interface ArtifactAccessSubject {
+  subjectType: ArtifactAccessSubjectType;
+  subjectId: string;
+  role: ArtifactAccessRole;
+}
+
+export interface ArtifactAccessGrant extends ArtifactAccessSubject {
+  /** Null for tenant grants. Teams and virtual accounts carry the name the server resolved. */
+  displayName: string | null;
+  /** Only users have an email. */
+  email: string | null;
+  createdAt: string;
+}
+
+/**
+ * Artifact sharing via `/api/v1/role-assignments`.
+ * List needs artifact READ; update needs MANAGE. Role changes must revoke then grant.
+ */
+export interface ArtifactAccessServer {
+  listAccess(req: { artifactId: string; limit?: number; pageToken?: string }): Promise<ListResult<ArtifactAccessGrant>>;
+  updateAccess(req: {
+    artifactId: string;
+    grant?: ArtifactAccessSubject[];
+    revoke?: { subjectId: string }[];
+  }): Promise<void>;
+  /** Directory search for the invite input. Resolves empty when the host has no user directory. */
+  searchUsers(req: { query?: string; limit?: number; pageToken?: string }): Promise<ListResult<DirectoryUser>>;
+}
+
+// ---------------------------------------------------------------------------
 // AgentMetrics — optional aggregate metrics + time-series charts
 // ---------------------------------------------------------------------------
 
@@ -1443,7 +1639,10 @@ export interface AgentMetricChartDefinition {
 
 export interface AgentMetricMeter {
   name: string;
-  aggregateValue: number;
+  /** Across every session on the agent; null when the caller may not see other users' sessions. */
+  aggregateValue: number | null;
+  /** Across the sessions the caller created. */
+  createdByMeAggregateValue: number;
   description: string;
   unit: string;
 }
@@ -1513,6 +1712,9 @@ export interface AgentMetricsServer<
  * `sandboxEnvironments` is optional — if the host passes it, Environments UI
  * can call `useSandboxEnvironmentServer()`; if omitted, that surface stays hidden.
  *
+ * `artifacts` is optional — if the host passes it, the Artifacts page can call
+ * `useArtifactServer()`; if omitted, that surface stays hidden.
+ *
  * `metrics` is optional — if the host passes it, agent-detail UI can render
  * aggregate meter cards and time-series charts.
  *
@@ -1528,7 +1730,9 @@ export type AgentUIServerPort<
   TMetrics extends AgentMetricsServer = AgentMetricsServer,
   TPermissions extends PermissionsServer = PermissionsServer,
   TSessionAccess extends SessionAccessServer = SessionAccessServer,
+  TArtifactAccess extends ArtifactAccessServer = ArtifactAccessServer,
   TConfiguration extends ConfigurationServer = ConfigurationServer,
+  TArtifacts extends ArtifactServer = ArtifactServer,
 > = TChat &
   TBuilder & {
     catalog?: TCatalog;
@@ -1537,10 +1741,13 @@ export type AgentUIServerPort<
     sessions?: TSessions;
     schedules?: TSchedules;
     sandboxEnvironments?: TSandboxEnvironments;
+    artifacts?: TArtifacts;
     metrics?: TMetrics;
     permissions?: TPermissions;
     /** Optional session sharing port; omit to hide the invite and collaborator UI. */
     sessionAccess?: TSessionAccess;
+    /** Optional artifact sharing port; omit to hide invite and collaborator UI. */
+    artifactAccess?: TArtifactAccess;
     /** Authenticated caller identity. Used for tenant-scoped share copy. */
     getMe?: () => Promise<{ tenantId: string }>;
   };

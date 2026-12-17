@@ -1,3 +1,4 @@
+import type { IObjectStore } from '@truefoundry/trueforge-core/core';
 import type { Kysely, Transaction } from 'kysely';
 import type { Logger } from 'winston';
 import type { ResolveTurnExecutionStoresInput, TurnExecutionStores } from './apis/turns';
@@ -8,7 +9,7 @@ import {
   type ResolveTurnSkillsStoreInput,
 } from './app';
 import { resolveRequestContext, type RequestContext } from './auth/identity';
-import configuration from './config';
+import configuration, { type ObjectStoreConfig } from './config';
 import type { AgentRecord, IAgentStore } from './db/agentStore';
 import { EmptyCapabilitiesStore } from './db/capabilitiesStore';
 import type { IConfigurationStore } from './db/configurationStore';
@@ -23,6 +24,8 @@ import type { ISkillStore } from './db/skillStore';
 import type { IWebSearchProviderStore } from './db/webSearchProviderStore';
 import type { IOAuthTokenStore } from './mcp/auth/types';
 import type { MemoryProviderCache, TenantMemoryDeps } from './memory/providers';
+import { createS3ObjectStore } from './objectStore/S3ObjectStore';
+import { parsePerServerMcpHeaders, X_TFG_MCP_HEADERS } from './runtime/perServerMcpHeaders';
 import { headerValue } from './truefoundry/gatewayMetadata';
 import { InlineMcpServerStore } from './truefoundry/InlineMcpServerStore';
 import { InlineModelProviderStore } from './truefoundry/InlineModelProviderStore';
@@ -42,11 +45,7 @@ import {
 } from './truefoundry/inlineResources';
 import { InlineSkillStore } from './truefoundry/InlineSkillStore';
 import { InlineCapabilitiesStore } from './truefoundry/inlineTools';
-import {
-  parsePerServerMcpHeaders,
-  X_TFG_MCP_HEADERS,
-  type PerServerMcpHeaders,
-} from './truefoundry/perServerMcpHeaders';
+import { parseTrueFoundryPerServerMcpHeaders } from './truefoundry/perServerMcpHeaders';
 import { TrueFoundryAgentStore } from './truefoundry/TrueFoundryAgentStore';
 import { TrueFoundryMcpServerStore } from './truefoundry/TrueFoundryMcpServerStore';
 import { TrueFoundryModelProviderStore } from './truefoundry/TrueFoundryModelProviderStore';
@@ -67,7 +66,7 @@ export type ResolveModelProviderStore<TTransaction> = (input: {
 export type ResolveMcpServerStore<TTransaction> = (input: {
   rc: RequestContext;
   runAsAgent?: AgentRecord;
-  perServerHeaders?: PerServerMcpHeaders;
+  rawPerServerHeaders?: string;
   inlineMcpServers?: InlineMcpServers;
 }) => IMcpServerWithAuthStore<TTransaction>;
 
@@ -81,6 +80,9 @@ export type ResolveTurnSkillsStore<TTransaction> = (input: {
 
 /** Per-request agent store decorator over DB persistence, else the persistence store. */
 export type ResolveAgentStore<TTransaction> = (rc: RequestContext) => IAgentStore<TTransaction>;
+
+/** Object store for a tenant; undefined when none is configured. */
+export type ResolveObjectStore = (tenant_id: string) => IObjectStore | undefined;
 
 /**
  * Per-request model-provider store over a shared ServiceFoundry client, else the persistence store.
@@ -110,7 +112,8 @@ export function buildResolveModelProviderStore<TTransaction>(options: {
 }
 
 /**
- * Per-request MCP store over ServiceFoundry. `runAsAgent` selects a saved agent's token for turns.
+ * Per-request MCP store over ServiceFoundry, else the DB store with any `x-tfg-mcp-headers`.
+ * `runAsAgent` selects a saved agent's token for turns.
  */
 export function buildResolveMcpServerStore<TTransaction>(options: {
   persistenceStore: IMcpServerStore<TTransaction>;
@@ -131,12 +134,22 @@ export function buildResolveMcpServerStore<TTransaction>(options: {
         requestContext: input.rc,
         agent: input.runAsAgent,
         logger: options.logger,
-        ...(input.perServerHeaders === undefined ? {} : { perServerHeaders: input.perServerHeaders }),
+        ...(input.rawPerServerHeaders === undefined
+          ? {}
+          : { perServerHeaders: parseTrueFoundryPerServerMcpHeaders(input.rawPerServerHeaders) }),
       });
       if (input.inlineMcpServers) {
         return new InlineMcpServerStore({ inner: store, inline: input.inlineMcpServers });
       }
       return store;
+    }
+    if (input.rawPerServerHeaders !== undefined) {
+      return new McpServerWithAuthStore<TTransaction>({
+        store: options.persistenceStore,
+        tokenStore: options.tokenStore,
+        clientName: configuration.MCP_DCR_OAUTH_CLIENT_NAME,
+        perServerHeaders: parsePerServerMcpHeaders(input.rawPerServerHeaders),
+      });
     }
     return withAuthMcpPersistenceStore;
   };
@@ -156,6 +169,25 @@ export function buildResolveSkillStore<TTransaction>(options: {
       });
   }
   return () => persistenceStore;
+}
+
+/** Shared object store for every tenant; undefined when none is configured. */
+export function buildResolveObjectStore(options: {
+  objectStoreConfig: ObjectStoreConfig | undefined;
+}): ResolveObjectStore {
+  const { objectStoreConfig } = options;
+  if (objectStoreConfig === undefined) {
+    return () => undefined;
+  }
+  switch (objectStoreConfig.type) {
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- one provider today; more get a case here
+    case 's3': {
+      const objectStore = createS3ObjectStore(objectStoreConfig);
+      return () => objectStore;
+    }
+    default:
+      throw new Error('Unsupported object store provider');
+  }
 }
 
 /**
@@ -313,7 +345,7 @@ export function createRequestStoreResolvers<TTransaction>(input: {
     return input.resolveMcpServerStore({
       rc: requestContext,
       ...(runAsAgent !== undefined ? { runAsAgent } : {}),
-      ...(rawPerServerHeaders !== undefined ? { perServerHeaders: parsePerServerMcpHeaders(rawPerServerHeaders) } : {}),
+      ...(rawPerServerHeaders !== undefined ? { rawPerServerHeaders } : {}),
       ...(rawInlineMcpHeader !== undefined ? { inlineMcpServers: parseInlineMcpServers(rawInlineMcpHeader) } : {}),
     });
   };
@@ -420,6 +452,7 @@ export function createRequestStoreResolvers<TTransaction>(input: {
       skillStore: turnSkillStoreFor({ headers: turnInput.requestHeaders, allowInlineResources }),
       sandboxProviderStore,
       webSearchProviderStore,
+      configurationStore,
       memory,
     });
   };

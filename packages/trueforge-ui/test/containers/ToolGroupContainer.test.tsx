@@ -25,6 +25,28 @@ describe('AgentSteps grouping', () => {
     expect(screen.getByText(/2 tool calls/)).toBeInTheDocument();
   });
 
+  it('shows the wall time of the grouped steps on the right of the Agent steps header', () => {
+    renderMultiToolMessage([
+      {
+        type: 'tool-call',
+        toolCallId: '1',
+        toolName: 'first_tool',
+        args: {},
+        result: 'a',
+        timing: { startedAt: 1_000, completedAt: 2_500 },
+      },
+      {
+        type: 'tool-call',
+        toolCallId: '2',
+        toolName: 'second_tool',
+        args: {},
+        result: 'b',
+        timing: { startedAt: 1_000, completedAt: 4_000 },
+      },
+    ]);
+    expect(screen.getByTestId('agent-steps-duration')).toHaveTextContent('3.0s');
+  });
+
   it('renders both nested tool calls once expanded (defaultOpen)', () => {
     renderMultiToolMessage([
       { type: 'tool-call', toolCallId: '1', toolName: 'first_tool', args: {} },
@@ -41,6 +63,35 @@ describe('AgentSteps grouping', () => {
     ]);
     fireEvent.click(screen.getByText('Agent steps'));
     expect(screen.queryByText('first_tool')).not.toBeInTheDocument();
+  });
+
+  it('does not open Agent steps for a question that is still waiting', () => {
+    renderMultiToolMessage([
+      {
+        type: 'tool-call',
+        toolCallId: 'q',
+        toolName: 'ask_user_question',
+        args: {},
+        argsText: JSON.stringify({ question: 'Which role?', options: ['A'] }),
+      },
+    ]);
+    expect(screen.queryByText('Agent steps')).not.toBeInTheDocument();
+  });
+
+  it('counts a real tool and skips the pending question after it', () => {
+    renderMultiToolMessage([
+      { type: 'tool-call', toolCallId: '1', toolName: 'first_tool', args: {}, result: 'a' },
+      {
+        type: 'tool-call',
+        toolCallId: 'q',
+        toolName: 'ask_user_question',
+        args: {},
+        argsText: JSON.stringify({ question: 'Which role?', options: ['A'] }),
+      },
+    ]);
+    expect(screen.getByText(/1 tool call/)).toBeInTheDocument();
+    expect(screen.queryByText(/2 tool calls/)).not.toBeInTheDocument();
+    expect(screen.getByText('first_tool')).toBeInTheDocument();
   });
 
   it('uses singular label for exactly one tool call in the group', () => {

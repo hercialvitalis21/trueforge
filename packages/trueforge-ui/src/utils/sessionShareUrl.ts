@@ -7,6 +7,7 @@ export const SHARED_SESSION_VIEW_VALUE = 'shared-session';
 export const SESSION_START_TIME_QUERY = 's_sts';
 export const SESSION_END_TIME_QUERY = 's_ets';
 export const SESSION_TIME_WINDOW_QUERY = 's_tw';
+export const CREATED_BY_ME_QUERY = 'createdByMe';
 export const SESSION_TIME_BUFFER_MS = 5 * 60 * 1000;
 export const SESSION_CUSTOM_RANGE_MAX_DAYS = 70;
 export const DEFAULT_SESSION_TIME_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
@@ -27,6 +28,8 @@ export type SessionShareSearch = {
   tab: LibraryAgentTab | null;
   view: SessionShareView | null;
   timeRange: SessionTimeRange | null;
+  /** True when the sessions list is limited to the current subject. */
+  createdByMe: boolean;
 };
 
 export type SessionShareWrite = {
@@ -35,6 +38,8 @@ export type SessionShareWrite = {
   tab?: LibraryAgentTab | null;
   view?: SessionShareView | null;
   timeRange?: SessionTimeRange | null;
+  /** `false` or `null` removes the param so the list stays unscoped. */
+  createdByMe?: boolean | null;
 };
 
 function parseLibraryAgentTab(value: string | null): LibraryAgentTab | null {
@@ -110,6 +115,7 @@ export function readSessionShareSearch(search: string): SessionShareSearch {
         : timeWindowMs != null
           ? { startTs: now - timeWindowMs, endTs: now, timeWindowMs }
           : null,
+    createdByMe: params.get(CREATED_BY_ME_QUERY) === 'true',
   };
 }
 
@@ -143,6 +149,25 @@ export function writeSessionShareSearch(params: URLSearchParams, next: SessionSh
       params.delete(SESSION_TIME_WINDOW_QUERY);
     }
   }
+  if (next.createdByMe === true) params.set(CREATED_BY_ME_QUERY, 'true');
+  else if (next.createdByMe === false || next.createdByMe === null) params.delete(CREATED_BY_ME_QUERY);
+}
+
+/** Search that opens the global Sessions browser (clears agent/session selection). */
+export function sessionsBrowserOpenSearch(
+  search = typeof window === 'undefined' ? '' : window.location.search,
+): string {
+  const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+  const share = readSessionShareSearch(search);
+  writeSessionShareSearch(params, {
+    view: SESSIONS_VIEW_VALUE,
+    agentId: null,
+    sessionId: null,
+    tab: null,
+    timeRange: share.timeRange ?? defaultSessionTimeRange(),
+  });
+  const next = params.toString();
+  return next.length > 0 ? `?${next}` : '';
 }
 
 /** Share link for a library or global session. Works with or without `withRouter`. */
@@ -151,12 +176,15 @@ export function buildAgentSessionShareUrl({
   agentId,
   createdAt,
   view,
+  timeRange,
   href = typeof window === 'undefined' ? '' : window.location.href,
 }: {
   sessionId: string;
   agentId?: string;
   createdAt?: string;
   view?: typeof SESSIONS_VIEW_VALUE | null;
+  /** Explicit pin/clear; wins over `createdAt` when set. */
+  timeRange?: SessionTimeRange | null;
   href?: string;
 }): string {
   const url = new URL(href);
@@ -164,9 +192,21 @@ export function buildAgentSessionShareUrl({
     sessionId,
     agentId: agentId == null || agentId.length === 0 ? null : agentId,
     ...(view === undefined ? {} : { view }),
-    timeRange: createdAt == null ? undefined : sessionTimeRangeFromCreatedAt(createdAt),
+    ...(timeRange !== undefined
+      ? { timeRange }
+      : createdAt == null
+        ? {}
+        : { timeRange: sessionTimeRangeFromCreatedAt(createdAt) }),
+    createdByMe: null,
   });
   return url.toString();
+}
+
+/** Relative path+search for the current page with a session share selection. */
+export function buildAgentSessionShareHref(args: Parameters<typeof buildAgentSessionShareUrl>[0]): string {
+  const absolute = buildAgentSessionShareUrl(args);
+  const url = new URL(absolute);
+  return `${url.pathname}${url.search}`;
 }
 
 export const SESSION_SHARE_CHANGE_EVENT = 'trueforge-session-share';

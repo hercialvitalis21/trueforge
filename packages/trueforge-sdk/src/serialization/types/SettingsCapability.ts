@@ -9,6 +9,8 @@ export const SettingsCapability: core.serialization.ObjectSchema<
     serializers.SettingsCapability.Raw,
     TrueForge.SettingsCapability
 > = core.serialization.object({
+    autoModelRouting: core.serialization.property("auto_model_routing", SettingsCapabilitySection),
+    decisionModels: core.serialization.property("decision_models", SettingsCapabilitySection),
     mcpServers: core.serialization.property("mcp_servers", SettingsCapabilitySection),
     memoryProviders: core.serialization.property("memory_providers", SettingsCapabilitySection),
     modelProviders: core.serialization.property("model_providers", SettingsCapabilitySection),
@@ -19,6 +21,8 @@ export const SettingsCapability: core.serialization.ObjectSchema<
 
 export declare namespace SettingsCapability {
     export interface Raw {
+        auto_model_routing: SettingsCapabilitySection.Raw;
+        decision_models: SettingsCapabilitySection.Raw;
         mcp_servers: SettingsCapabilitySection.Raw;
         memory_providers: SettingsCapabilitySection.Raw;
         model_providers: SettingsCapabilitySection.Raw;

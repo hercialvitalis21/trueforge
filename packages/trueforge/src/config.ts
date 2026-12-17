@@ -11,12 +11,17 @@
  * - `false`: Postgres; Redis required for the server (optional for controller / migrate).
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { maxHeaderSize as nodeMaxHeaderSize } from 'node:http';
 import { isIPv6 } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { DEFAULT_MAX_PARALLEL_SUB_AGENTS } from '@truefoundry/trueforge-core/core';
+import {
+  DEFAULT_MAX_PARALLEL_SUB_AGENTS,
+  DEFAULT_MOVE_DOWN_CONFIDENCE,
+  DEFAULT_ROUTING_QUESTION,
+} from '@truefoundry/trueforge-core/core';
 import envPaths from 'env-paths';
 import { z } from 'zod';
 
@@ -52,6 +57,8 @@ const POSTGRES_SCHEMA_NAME_RE = /^[a-z_][a-z0-9_]{0,62}$/;
  * Local testing only — not for distributed deployments.
  */
 export const STANDALONE_TRUEFORGE_API_KEY = 'trueforge-standalone';
+/** Chart default placeholder; distributed mode must not run with it. */
+const PLACEHOLDER_TRUEFORGE_API_KEY = 'placeholder-value-please-generate-your-own';
 
 const DEFAULT_OIDC_USER_REFERENCE_CLAIM = 'sub';
 const DEFAULT_OIDC_USER_DISPLAY_NAME_CLAIM = 'name';
@@ -154,6 +161,119 @@ export function parseJsonStringArrayEnv({ envKey, raw }: { envKey: string; raw: 
  */
 export function parseOidcAllowedEmails(raw: string | undefined): string[] {
   return parseCommaSeparatedEnvList(raw);
+}
+
+const routingText = (fallback: string) => z.string().trim().min(1).default(fallback);
+const { conversation, task } = DEFAULT_ROUTING_QUESTION;
+
+const TrueFoundryModelRoutingSchema = z.object({
+  /** The root thread's prompt; every field defaults on its own. */
+  conversation: z
+    .object({
+      instructions: routingText(conversation.instructions),
+      categories: z
+        .object({
+          basic: routingText(conversation.categories.basic),
+          standard: routingText(conversation.categories.standard),
+          advanced: routingText(conversation.categories.advanced),
+          frontier: routingText(conversation.categories.frontier),
+        })
+        .strict()
+        .default(conversation.categories),
+    })
+    .strict()
+    .default(conversation),
+  /** A subagent's prompt, without `frontier`. */
+  task: z
+    .object({
+      instructions: routingText(task.instructions),
+      categories: z
+        .object({
+          basic: routingText(task.categories.basic),
+          standard: routingText(task.categories.standard),
+          advanced: routingText(task.categories.advanced),
+        })
+        .strict()
+        .default(task.categories),
+    })
+    .strict()
+    .default(task),
+  /** How sure the decision model must be to move the root thread below the category it last ran on. */
+  move_down_confidence: z.number().min(0).max(1).default(DEFAULT_MOVE_DOWN_CONFIDENCE),
+  /** The decision model every tenant classifies with (`account/model`), called with `api_key`. */
+  decision_model: z.object({
+    name: z.string().min(1),
+    api_key: z.string().min(1),
+    base_url: z.url().optional(),
+  }),
+  all_tenants: z.enum(['off', 'on']).default('off'),
+  tenants: z.record(z.string(), z.object({ enabled: z.enum(['off', 'on']).default('off') })).default({}),
+});
+
+export type TrueFoundryModelRouting = z.infer<typeof TrueFoundryModelRoutingSchema>;
+
+/** Parses `TRUEFOUNDRY_MODEL_ROUTING` JSON. Empty / unset → undefined (routing off everywhere). */
+export function parseTrueFoundryModelRouting(raw: string | undefined): TrueFoundryModelRouting | undefined {
+  if (raw === undefined || raw.trim() === '') {
+    return undefined;
+  }
+  try {
+    return TrueFoundryModelRoutingSchema.parse(JSON.parse(raw));
+  } catch (error) {
+    throw new Error(
+      'Environment variable TRUEFOUNDRY_MODEL_ROUTING must be a JSON object with "decision_model" (name, api_key). Set "all_tenants":"on" to enable every tenant, or list "tenants" (e.g. {"decision_model":{"name":"typesafe/jev-1.13.0","api_key":"<token>"},"all_tenants":"on"})',
+      { cause: error },
+    );
+  }
+}
+
+const S3ConfigSchema = z
+  .object({
+    type: z.literal('s3'),
+    /** `s3://<bucket>[/<prefix>]`. No path: the prefix is `trueforge`. A lone `/` means no prefix. */
+    uri: z.string().regex(/^s3:\/\/[^/]+(\/.*)?$/, 'must be s3://<bucket>[/<prefix>]'),
+    region: z.string().min(1).optional(),
+    presign_ttl_seconds: z.number().int().positive().default(300),
+  })
+  .strict()
+  .transform(({ uri, ...settings }) => {
+    const [bucket = '', ...path] = uri.slice('s3://'.length).split('/');
+    const prefix = path.length === 0 ? 'trueforge' : path.join('/').replace(/^\/+|\/+$/g, '');
+    return { ...settings, bucket, prefix };
+  });
+
+export type S3Config = z.infer<typeof S3ConfigSchema>;
+
+const ObjectStoreConfigSchema = z.discriminatedUnion('type', [S3ConfigSchema]);
+
+export type ObjectStoreConfig = z.infer<typeof ObjectStoreConfigSchema>;
+
+/** Parses `OBJECT_STORE_SETTINGS` JSON; `type` picks the store. Empty / unset → undefined. */
+export function parseObjectStoreConfig(raw: string | undefined): ObjectStoreConfig | undefined {
+  if (raw === undefined || raw.trim() === '') {
+    return undefined;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch (error) {
+    throw new Error('Environment variable OBJECT_STORE_SETTINGS must be valid JSON', { cause: error });
+  }
+  const result = ObjectStoreConfigSchema.safeParse(json);
+  if (result.success) {
+    return result.data;
+  }
+  for (const issue of result.error.issues) {
+    if (issue.code === 'invalid_union' && 'options' in issue) {
+      throw new Error(`Environment variable OBJECT_STORE_SETTINGS "type" must be one of ${issue.options.join(', ')}`, {
+        cause: result.error,
+      });
+    }
+  }
+  throw new Error(
+    'Environment variable OBJECT_STORE_SETTINGS must be a JSON object with "type" and "uri" and optional "region" and "presign_ttl_seconds" (e.g. {"type":"s3","uri":"s3://<bucket>/trueforge","region":"us-east-1"})',
+    { cause: result.error },
+  );
 }
 
 /**
@@ -778,6 +898,11 @@ export interface SharedServerConfiguration {
    */
   MAX_REQUEST_BODY_BYTES: number;
   /**
+   * Max bytes for incoming HTTP request headers. Env: `MAX_HTTP_HEADER_SIZE_BYTES`.
+   * Default: Node's own limit (16 KB unless `--max-http-header-size` is set).
+   */
+  MAX_HTTP_HEADER_SIZE_BYTES: number;
+  /**
    * Max seconds to wait for turn cancellation + connection drain on SIGTERM/SIGINT.
    * Env: `GRACEFUL_TIMEOUT_SECONDS`. Default 30.
    */
@@ -803,7 +928,7 @@ export interface SharedServerConfiguration {
   TURN_STREAM_POST_COMPLETION_TTL_SECONDS: number;
   /**
    * Max ms to keep a turn subscription open.
-   * Env: `TURN_SUBSCRIBE_TIMEOUT_MS`. Default 600000.
+   * Env: `TURN_SUBSCRIBE_TIMEOUT_MS`. Default 300000 (5 minutes).
    */
   TURN_SUBSCRIBE_TIMEOUT_MS: number;
   /**
@@ -951,6 +1076,17 @@ export interface SharedServerConfiguration {
    * timeouts or 409/520/524 — upstream may already have started the tool; honors Retry-After up to 5s, else backoff). Env: `MCP_HTTP_MAX_RETRIES`. Default 2.
    */
   MCP_HTTP_MAX_RETRIES: number;
+  /**
+   * Let a Code Mode script wait for approval on a gated tool instead of being refused.
+   * Env: `CODE_MODE_APPROVALS_ENABLED`. Default false.
+   */
+  CODE_MODE_APPROVALS_ENABLED: boolean;
+  /**
+   * How long a Code Mode approval ticket stays valid before the gated call fails. Must stay
+   * below the sandbox provider's `exec_timeout_ms`, with room left to run the approved call.
+   * Env: `CODE_MODE_APPROVAL_TIMEOUT_MS`. Default 1 minute.
+   */
+  CODE_MODE_APPROVAL_TIMEOUT_MS: number;
   SENTRY_ENABLED: boolean;
   SENTRY_DSN: string | undefined;
   SENTRY_ADDITIONAL_TAGS: Record<string, string>;
@@ -998,6 +1134,19 @@ export type DistributedServerConfiguration = SharedServerConfiguration & {
   DATABASE_SSL: boolean | PostgresSslConfig;
   /** Max connections in the `pg` Pool. Env: `DATABASE_POOL_MAX`. Default 10. */
   DATABASE_POOL_MAX: number;
+  /**
+   * Object storage for tenant files: JSON with `type` (`s3`), `uri` (`s3://<bucket>[/<prefix>]`, prefix
+   * default `trueforge`) and optional `region` and `presign_ttl_seconds` (default 300). Credentials
+   * come from the standard AWS chain. Env: `OBJECT_STORE_SETTINGS`. Unset → no object store.
+   */
+  OBJECT_STORE: ObjectStoreConfig | undefined;
+  /** Artifacts feature flag; needs an object store. Env: `ARTIFACTS_ENABLED`. Default false. */
+  ARTIFACTS_ENABLED: boolean;
+  /**
+   * Tenants that get artifacts while `ARTIFACTS_ENABLED`. JSON string array of tenant ids.
+   * Env: `ARTIFACTS_TENANT_ALLOWLIST`. Unset or empty: every tenant.
+   */
+  ARTIFACTS_TENANT_ALLOWLIST: string[];
   /**
    * Postgres `statement_timeout` for app and migrations (same pool).
    * Env: `POSTGRES_STATEMENT_TIMEOUT_MS`. Default 60000.
@@ -1103,6 +1252,24 @@ export type DistributedServerConfiguration = SharedServerConfiguration & {
    */
   TRUEFOUNDRY_TENANT_ID_TO_ALLOWED_MODEL_PROVIDER_ACCOUNTS: Record<string, string[]>;
   /**
+   * Optional model routing for subagents and `auto` root agents (TrueFoundry mode only). JSON object with optional
+   * `conversation` and `task` prompts (`instructions`, `categories`) overriding what the decision model is asked for
+   * the root thread and for subagents, optional `move_down_confidence` (how sure it must be to move the root thread
+   * to a lower category), and the shared `decision_model`: `name` (`account/model`), `api_key`, and optional
+   * `base_url`. With `base_url`, that endpoint is called with the key and ServiceFoundry is not contacted. Without
+   * it, the key resolves the model and the default AI gateway through ServiceFoundry. `all_tenants`
+   * (`off` | `on`, default `off`) and per-tenant `enabled` (`off` | `on`): `all_tenants: on` enables every tenant
+   * except those set to `off`. Otherwise a tenant not listed → off.
+   * Env: `TRUEFOUNDRY_MODEL_ROUTING`.
+   */
+  TRUEFOUNDRY_MODEL_ROUTING: TrueFoundryModelRouting | undefined;
+  /**
+   * When false, a global model call sets `x-tfy-logging-config` to `{"enabled":false}` and the gateway leaves the
+   * request and response bodies out. When true, that header is omitted and the gateway stores the bodies.
+   * Env: `TRUEFOUNDRY_GLOBAL_MODEL_LOGGING_ENABLED`. Default false.
+   */
+  TRUEFOUNDRY_GLOBAL_MODEL_LOGGING_ENABLED: boolean;
+  /**
    * Optional built-in web search provider (TrueFoundry mode only). JSON object
    * `Record<string, string>` with `name` (`parallel`) and `api_key`.
    * Unset / empty → web search tools are not registered. Env: `TRUEFOUNDRY_WEB_SEARCH_PROVIDER`.
@@ -1110,6 +1277,11 @@ export type DistributedServerConfiguration = SharedServerConfiguration & {
   TRUEFOUNDRY_WEB_SEARCH_PROVIDER: TrueFoundryWebSearchProviderEnv | undefined;
   TRUEFOUNDRY_AUTH_SERVER_URL: string | undefined;
   TRUEFOUNDRY_TENANT_NAME: string | undefined;
+  /**
+   * Inbound header carrying the browser IP, forwarded on session refresh for ServiceFoundry's IP allowlist.
+   * MUST match ServiceFoundry's `CLIENT_IP_HEADER`. Env: `TRUEFOUNDRY_CLIENT_IP_HEADER`. Default `CF-Connecting-IP`.
+   */
+  TRUEFOUNDRY_CLIENT_IP_HEADER: string;
   /**
    * When TrueFoundry mode is on, enable long-term memory: the controller's memory-ingest loop sends
    * chats to the shared memory provider. Env: `TRUEFOUNDRY_MEMORY_ENABLED`. Default false.
@@ -1224,6 +1396,12 @@ const shared: SharedServerConfiguration = {
     raw: getEnv('MAX_REQUEST_BODY_BYTES'),
     defaultValue: DEFAULT_MAX_REQUEST_BODY_BYTES,
   }),
+  MAX_HTTP_HEADER_SIZE_BYTES: parsePositiveInt({
+    envKey: 'MAX_HTTP_HEADER_SIZE_BYTES',
+    raw: getEnv('MAX_HTTP_HEADER_SIZE_BYTES'),
+    // Follow Node's limit when unset so an existing `--max-http-header-size` still applies.
+    defaultValue: nodeMaxHeaderSize,
+  }),
   GRACEFUL_TIMEOUT_SECONDS: parsePositiveInt({
     envKey: 'GRACEFUL_TIMEOUT_SECONDS',
     raw: getEnv('GRACEFUL_TIMEOUT_SECONDS'),
@@ -1248,7 +1426,7 @@ const shared: SharedServerConfiguration = {
   TURN_SUBSCRIBE_TIMEOUT_MS: parsePositiveInt({
     envKey: 'TURN_SUBSCRIBE_TIMEOUT_MS',
     raw: getEnv('TURN_SUBSCRIBE_TIMEOUT_MS'),
-    defaultValue: 600_000,
+    defaultValue: 300_000,
   }),
   TURN_PAUSED_KEEPALIVE_SECONDS: parsePositiveInt({
     envKey: 'TURN_PAUSED_KEEPALIVE_SECONDS',
@@ -1376,6 +1554,16 @@ const shared: SharedServerConfiguration = {
     raw: getEnv('MCP_HTTP_MAX_RETRIES'),
     defaultValue: 2,
   }),
+  CODE_MODE_APPROVALS_ENABLED: parseBoolean({
+    envKey: 'CODE_MODE_APPROVALS_ENABLED',
+    raw: getEnv('CODE_MODE_APPROVALS_ENABLED'),
+    defaultValue: false,
+  }),
+  CODE_MODE_APPROVAL_TIMEOUT_MS: parsePositiveInt({
+    envKey: 'CODE_MODE_APPROVAL_TIMEOUT_MS',
+    raw: getEnv('CODE_MODE_APPROVAL_TIMEOUT_MS'),
+    defaultValue: 60_000,
+  }),
   SENTRY_ENABLED: parseBoolean({
     envKey: 'SENTRY_ENABLED',
     raw: getEnv('SENTRY_ENABLED'),
@@ -1402,6 +1590,16 @@ const configuration: ServerConfiguration = standalone
         envKey: 'DATABASE_POOL_MAX',
         raw: getEnv('DATABASE_POOL_MAX'),
         defaultValue: 10,
+      }),
+      OBJECT_STORE: parseObjectStoreConfig(getEnv('OBJECT_STORE_SETTINGS', { required: false })),
+      ARTIFACTS_ENABLED: parseBoolean({
+        envKey: 'ARTIFACTS_ENABLED',
+        raw: getEnv('ARTIFACTS_ENABLED'),
+        defaultValue: false,
+      }),
+      ARTIFACTS_TENANT_ALLOWLIST: parseJsonStringArrayEnv({
+        envKey: 'ARTIFACTS_TENANT_ALLOWLIST',
+        raw: getEnv('ARTIFACTS_TENANT_ALLOWLIST'),
       }),
       POSTGRES_STATEMENT_TIMEOUT_MS: parsePositiveInt({
         envKey: 'POSTGRES_STATEMENT_TIMEOUT_MS',
@@ -1474,11 +1672,19 @@ const configuration: ServerConfiguration = standalone
       TRUEFOUNDRY_TENANT_ID_TO_ALLOWED_MODEL_PROVIDER_ACCOUNTS: parseTenantIdToAllowedModelProviderAccounts(
         getEnv('TRUEFOUNDRY_TENANT_ID_TO_ALLOWED_MODEL_PROVIDER_ACCOUNTS', { required: false }),
       ),
+      TRUEFOUNDRY_MODEL_ROUTING: parseTrueFoundryModelRouting(getEnv('TRUEFOUNDRY_MODEL_ROUTING', { required: false })),
+      TRUEFOUNDRY_GLOBAL_MODEL_LOGGING_ENABLED: parseBoolean({
+        envKey: 'TRUEFOUNDRY_GLOBAL_MODEL_LOGGING_ENABLED',
+        raw: getEnv('TRUEFOUNDRY_GLOBAL_MODEL_LOGGING_ENABLED'),
+        defaultValue: false,
+      }),
       TRUEFOUNDRY_WEB_SEARCH_PROVIDER: parseTrueFoundryWebSearchProvider(
         getEnv('TRUEFOUNDRY_WEB_SEARCH_PROVIDER', { required: false }),
       ),
       TRUEFOUNDRY_AUTH_SERVER_URL: getEnv('TRUEFOUNDRY_AUTH_SERVER_URL', { required: false }),
       TRUEFOUNDRY_TENANT_NAME: getEnv('TRUEFOUNDRY_TENANT_NAME', { required: false }),
+      TRUEFOUNDRY_CLIENT_IP_HEADER:
+        getEnv('TRUEFOUNDRY_CLIENT_IP_HEADER', { defaultValue: 'CF-Connecting-IP' }) ?? 'CF-Connecting-IP',
       TRUEFOUNDRY_MEMORY_ENABLED: parseBoolean({
         envKey: 'TRUEFOUNDRY_MEMORY_ENABLED',
         raw: getEnv('TRUEFOUNDRY_MEMORY_ENABLED'),
@@ -1510,6 +1716,60 @@ export function isTrueFoundryModeEnabled(
   config: ServerConfiguration = configuration,
 ): config is DistributedServerConfiguration & { TRUEFOUNDRY_SERVICEFOUNDRY_SERVER_URL: string } {
   return !config.STANDALONE && config.TRUEFOUNDRY_SERVICEFOUNDRY_SERVER_URL !== undefined;
+}
+
+/** Model routing config in TrueFoundry mode. Undefined in standalone mode. */
+export function trueFoundryModelRouting(
+  config: ServerConfiguration = configuration,
+): TrueFoundryModelRouting | undefined {
+  return isTrueFoundryModeEnabled(config) ? config.TRUEFOUNDRY_MODEL_ROUTING : undefined;
+}
+
+/**
+ * Whether a global model call keeps its request and response bodies. False sets `x-tfy-logging-config` to
+ * `{"enabled":false}` so the gateway leaves them out. True omits the header and the gateway stores them.
+ * Always false in standalone mode.
+ */
+export function globalModelLoggingEnabled(config: ServerConfiguration = configuration): boolean {
+  return !config.STANDALONE && config.TRUEFOUNDRY_GLOBAL_MODEL_LOGGING_ENABLED;
+}
+
+/** True when the artifacts feature flag is on for the tenant. Always false in standalone mode. */
+export function artifactsEnabledForTenant(tenantId: string, config: ServerConfiguration = configuration): boolean {
+  return artifactsCapabilityForTenant(tenantId, config).status === 'enabled';
+}
+
+/**
+ * Artifacts availability from `ARTIFACTS_ENABLED` and `ARTIFACTS_TENANT_ALLOWLIST` (empty: every tenant).
+ * `enabled` only when the flag is on and the tenant is admitted. Anything else (off, standalone, or not
+ * admitted) is `not_supported`. Never `disabled`; the capabilities API reports that when no sandbox is available.
+ */
+export function artifactsCapabilityForTenant(
+  tenantId: string,
+  config: ServerConfiguration = configuration,
+): { status: 'not_supported' | 'disabled' | 'enabled'; reason?: string } {
+  if (
+    !config.STANDALONE &&
+    config.ARTIFACTS_ENABLED &&
+    (config.ARTIFACTS_TENANT_ALLOWLIST.length === 0 || config.ARTIFACTS_TENANT_ALLOWLIST.includes(tenantId))
+  ) {
+    return { status: 'enabled' };
+  }
+  return { status: 'not_supported' };
+}
+
+export function enabledTenantModelRouting(routing: TrueFoundryModelRouting | undefined, tenantId: string) {
+  const tenant = routing?.tenants[tenantId];
+  if (tenant?.enabled === 'off') {
+    return undefined;
+  }
+  if (tenant?.enabled === 'on') {
+    return tenant;
+  }
+  if (routing?.all_tenants === 'on') {
+    return { enabled: 'on' };
+  }
+  return undefined;
 }
 
 /** Runtime auth/integration mode for this process. */
@@ -1544,7 +1804,6 @@ if (isTrueFoundryModeEnabled(configuration)) {
   if (configuration.TRUEFOUNDRY_API_KEY === undefined) {
     throw new Error('TRUEFOUNDRY_API_KEY is required when TRUEFOUNDRY_SERVICEFOUNDRY_SERVER_URL is set.');
   }
-
   // Shared sandbox
   if (configuration.TRUEFOUNDRY_SANDBOX_ENABLED) {
     if (configuration.TRUEFOUNDRY_SANDBOX_PROVIDER === undefined) {
@@ -1605,8 +1864,16 @@ if (isTrueFoundryModeEnabled(configuration)) {
   }
 }
 
-if (!configuration.STANDALONE && configuration.TRUEFORGE_API_KEY.trim() === '') {
-  throw new Error('TRUEFORGE_API_KEY must not be empty when STANDALONE=false.');
+if (!configuration.STANDALONE && configuration.ARTIFACTS_ENABLED && configuration.OBJECT_STORE === undefined) {
+  throw new Error(
+    'ARTIFACTS_ENABLED is true but OBJECT_STORE_SETTINGS is not set. Set OBJECT_STORE_SETTINGS, or set ARTIFACTS_ENABLED=false.',
+  );
+}
+
+if (!configuration.STANDALONE && ['', PLACEHOLDER_TRUEFORGE_API_KEY].includes(configuration.TRUEFORGE_API_KEY.trim())) {
+  throw new Error(
+    'TRUEFORGE_API_KEY must be a non-placeholder secret when STANDALONE=false (generate one: openssl rand -hex 32).',
+  );
 }
 
 /**

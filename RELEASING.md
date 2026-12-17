@@ -20,7 +20,7 @@ sandbox image.
 | PyPI `trueforge-sdk`         | Same SemVer as `@truefoundry/trueforge-sdk` (mirrored into `pyproject.toml` on Version Packages)          |
 | Chart `appVersion`           | `packages/trueforge/package.json` version at the build commit                                             |
 | Prod image                   | Root [`Dockerfile`](Dockerfile): from-source workspace build                                              |
-| Prod image tag               | `{packageVersion}-{shortSha}`                                                                             |
+| Prod image tag               | `v{packageVersion}-{shortSha}`                                                                            |
 | Chart `version`              | The `tfy_chart_version` input, verbatim. Nothing in this repo computes it                                 |
 | Sandbox image                | [`sandbox.Dockerfile`](packages/trueforge-core/scripts/sandbox/sandbox.Dockerfile); tag = full commit SHA |
 
@@ -70,17 +70,20 @@ does not publish.
 4. That dispatch runs `scripts/prepare-release.mjs`, then `pnpm run version`, and
    commits the result **directly** to `release-vX.Y.Z`. Pre mode follows `V`
    (`rc` enters, a stable version exits). Published packages still at `0.0.0`
-   become `X.Y.0` or `X.Y.0-rc.0`. `packages/frontend` stays `0.0.0`. When
-   `@truefoundry/trueforge-sdk` moves, `scripts/version.mjs` mirrors that version
-   into `python/trueforge_sdk` and regenerates both SDKs. There is no Version
-   Packages PR: one dispatch, one run, one conclusion.
+   become `X.Y.0` or `X.Y.0-rc.0`. An RC bootstrap also writes a patch
+   changeset naming every package that moved, so `changeset version` advances
+   them together to `X.Y.0-rc.1` even when a package has no feature changesets.
+   `packages/frontend` stays `0.0.0`. When `@truefoundry/trueforge-sdk` moves,
+   `scripts/version.mjs` mirrors that version into `python/trueforge_sdk` and
+   regenerates both SDKs. There is no Version Packages PR: one dispatch, one
+   run, one conclusion.
 5. The same run then does everything else, checking out the commit from step 4:
    - **pack** (build/test) and **Windows npx smoke** gate **npm** and **PyPI**.
      They run only when `changesets/action/select-mode` reports `publish`; a line
      with no changesets since the last release reports `none`, which is normal.
    - **Resolve image identity** reads `packages/trueforge/package.json` for
      `appVersion` and checks whether `charts/trueforge@V` already exists. If not,
-     both server images build as `{appVersion}-{shortSha}` and
+     both server images build as `v{appVersion}-{shortSha}` and
      [`release-chart.yml`](.github/workflows/release-chart.yml) publishes the
      chart at exactly `V`. If the tag does exist, this is a re-run: the images
      are reused and the chart job finishes whatever the previous attempt left
@@ -151,7 +154,7 @@ pnpm clean && pnpm build && pnpm standalone:start
 - **Prod image / chart missing after package publish** - re-run **Version or publish packages**
   on the release branch with the same `tfy_chart_version` (every step is idempotent), or
   publish a chart for an image already in the registry:
-  `gh workflow run release-chart.yml --ref release-vX.Y.Z -f branch=release-vX.Y.Z -f chart_version=X.Y.Z -f app_version=X.Y.Z -f image_tag=X.Y.Z-<sha>`.
+  `gh workflow run release-chart.yml --ref release-vX.Y.Z -f branch=release-vX.Y.Z -f chart_version=X.Y.Z -f app_version=X.Y.Z -f image_tag=vX.Y.Z-<sha>`.
 
 ---
 
@@ -163,12 +166,12 @@ parent chart release V
     refs/tags/v<base> for a hotfix; fail only on the FIRST rc if an existing
     minor branch is missing commits from main)
   → workflow_dispatch release.yml --ref release-vX.Y.Z -f tfy_chart_version=V
-       → prepare pre mode + 0.0.0 bootstrap
+       → prepare pre mode + 0.0.0 bootstrap (+ RC all-packages patch changeset)
        → changeset version, commit straight to release-vX.Y.Z
        → select-mode: publish | none
        → (publish) pack + smoke → npm | PyPI
        → resolve image identity; charts/trueforge@V missing?
-            yes → build both images X.Y.Z-<shortSha>
+            yes → build both images vX.Y.Z-<shortSha>
             no  → re-run: reuse the tagged commit's image
        → release-chart.yml (branch, chart_version=V, app_version, image_tag)
             → helm lint / package
@@ -198,7 +201,7 @@ peeled commit SHA (`git rev-parse HEAD`), not an annotated-tag object.
 
 ## Publish Helm chart
 
-[`release.yml`](.github/workflows/release.yml) builds/pushes `{appVersion}-{shortSha}`
+[`release.yml`](.github/workflows/release.yml) builds/pushes `v{appVersion}-{shortSha}`
 from the root [`Dockerfile`](Dockerfile), then calls
 [`release-chart.yml`](.github/workflows/release-chart.yml) (`workflow_call`) with
 `branch` set to the `release-vX.Y.Z` branch the workflow is running on,
@@ -230,7 +233,7 @@ gh workflow run release-chart.yml --ref main \
   -f branch=main \
   -f chart_version=0.3.0-rc.0 \
   -f app_version=0.3.0-rc.0 \
-  -f image_tag=0.3.0-rc.0-abcdef1
+  -f image_tag=v0.3.0-rc.0-abcdef1
 ```
 
 The chart version is the `chart_version` input, verbatim. Nothing in this repo

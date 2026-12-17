@@ -1,13 +1,14 @@
 import type { Logger } from 'winston';
+import type { IArtifactsProvider } from '../core/artifacts/ArtifactsProvider';
 import type { AgentCapability } from '../core/capabilities/AgentCapability';
+import type { RouteInput } from '../core/modelRouting/router';
 import type { AgentDefinition } from '../core/runtime/AgentDefinition';
-import type { AgentInfo } from '../core/runtime/AgentThread.types';
+import type { AgentInfo, ModelResolution, ModelSnapshot } from '../core/runtime/AgentThread.types';
 import type { HarnessSandbox, SandboxInfo } from '../core/sandbox/Sandbox';
 import type { AgentTracing } from '../core/tracing/AgentTracing';
 import type { IWebSearchProvider } from '../core/web-search/WebSearchProvider';
 import type { TurnRecord } from './models/TurnRecord';
 import type { AgentSpec } from './schemas/agentSpec';
-
 /** Result of {@link ITurnResourceResolver.resolveAgentDefinition}. */
 export interface ResolvedAgentDefinition {
   definition: AgentDefinition;
@@ -26,8 +27,14 @@ export interface ITurnResourceResolver<TTurnCustom extends object = Record<strin
    * register search/fetch system tools. Omit when the host has no provider configured.
    */
   readonly webSearchProvider?: IWebSearchProvider | undefined;
+  /** Host artifacts provider for this turn. When set, a root thread with a sandbox gets `push_artifact`. */
+  readonly artifactsProvider?: IArtifactsProvider | undefined;
   /** Forwarded to AgentThread / orchestrator / RemoteMCP. */
   readonly logger: Logger;
+  /** Whether model routing is available for this turn's tenant. A spec whose model is `auto` needs it. */
+  readonly autoModelRouterAvailable: boolean;
+  /** The tenant's allowed models for routing (`provider/model`); empty when routing is off. */
+  readonly routingCandidateModels: readonly string[];
   /** Called exactly once per run, before any other method. */
   createTracing(): AgentTracing;
   /**
@@ -63,6 +70,18 @@ export interface ITurnResourceResolver<TTurnCustom extends object = Record<strin
     signal: AbortSignal;
     tracing: AgentTracing;
   }): Promise<ResolvedAgentDefinition>;
+  /**
+   * The model a thread runs on, first match wins: the model the router picks for `routingInput`, else `carriedModel`,
+   * else a fixed spec's own model. Without `routingInput` nothing is routed, so `carriedModel` alone rebuilds exactly
+   * that model. Throws when an auto spec ends up with none.
+   */
+  resolveModel(input: {
+    spec: AgentSpec;
+    /** The model to run on when nothing is routed: a saved one, or the root's for a subagent. */
+    carriedModel: ModelSnapshot | undefined;
+    /** What to route on; undefined to not route. */
+    routingInput: RouteInput | undefined;
+  }): Promise<ModelResolution>;
   /**
    * Release per-run resources. Called by the harness at the end of the run:
    * by TurnHandle.stream() in its finally (AFTER the terminal state write), or by

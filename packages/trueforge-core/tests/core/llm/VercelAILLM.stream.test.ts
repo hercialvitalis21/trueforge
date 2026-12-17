@@ -2,6 +2,7 @@
  * Stream processing: usage/finish-reason normalisation and the
  * TextStreamPart → ExtendedChatCompletionChunk mapper.
  */
+import { InvalidResponseDataError } from '@ai-sdk/provider';
 import type {
   FinishReason,
   LanguageModelUsage,
@@ -15,6 +16,8 @@ import { ModelProviderError } from '../../../src/core/errors';
 import type { ExtendedChatCompletionChunk, RawAssistantMessageWithUsage } from '../../../src/core/llm/LLMTypes';
 import {
   describeStreamError,
+  describeStreamPartError,
+  INTERRUPTED_RESPONSE_MESSAGE,
   mapFinishReason,
   mapStreamToChunks,
   normalizeUsage,
@@ -119,6 +122,41 @@ describe('normalizeUsage', () => {
     expect(normalizeUsage(usage).cost_in_usd).toBe(0.0042);
   });
 
+  it('recovers gateway cache writes the openai-compatible adapter drops', () => {
+    const usage = makeUsage(19478, 4);
+    usage.inputTokenDetails.cacheReadTokens = 19475;
+    usage.raw = {
+      prompt_tokens: 19478,
+      prompt_tokens_details: { cached_tokens: 19475, cache_write_tokens: 3 },
+    };
+    const result = normalizeUsage(usage);
+    expect(result.cache_read_tokens).toBe(19475);
+    expect(result.cache_write_tokens).toBe(3);
+  });
+
+  it('prefers a mapped cache write over raw, for providers that report one', () => {
+    const usage = makeUsage(20, 10);
+    usage.inputTokenDetails.cacheWriteTokens = 7;
+    usage.raw = { prompt_tokens_details: { cache_write_tokens: 999 } };
+    expect(normalizeUsage(usage).cache_write_tokens).toBe(7);
+  });
+
+  it('ignores a non-integer cache write in raw', () => {
+    const usage = makeUsage(20, 10);
+    usage.raw = { prompt_tokens_details: { cache_write_tokens: 'lots' } };
+    expect(normalizeUsage(usage).cache_write_tokens).toBeUndefined();
+  });
+
+  it('keeps mapped cache details when raw carries no cache fields', () => {
+    const usage = makeUsage(20, 10);
+    usage.inputTokenDetails.cacheReadTokens = 5;
+    usage.inputTokenDetails.cacheWriteTokens = 0;
+    usage.raw = { costInUSD: 0.01 };
+    const result = normalizeUsage(usage);
+    expect(result.cache_read_tokens).toBe(5);
+    expect(result.cache_write_tokens).toBe(0);
+  });
+
   it('omits cost_in_usd when raw.costInUSD is not a nonnegative number', () => {
     const usage = makeUsage();
     usage.raw = { costInUSD: -0.01 };
@@ -214,6 +252,36 @@ describe('describeStreamError', () => {
       expect(describeStreamError(42)).toBe('42');
       expect(describeStreamError(null)).toBe('null');
     });
+  });
+});
+
+// ─────────── describeStreamPartError ───────────
+
+describe('describeStreamPartError', () => {
+  it('replaces the adapter wording for a missing finish reason', () => {
+    const raw = new InvalidResponseDataError({
+      data: undefined,
+      message: 'Response stream ended without a finish reason.',
+    });
+    expect(describeStreamPartError(raw)).toBe(INTERRUPTED_RESPONSE_MESSAGE);
+  });
+
+  it('keeps the adapter message for other InvalidResponseDataError causes', () => {
+    const raw = new InvalidResponseDataError({
+      data: undefined,
+      message: "Expected 'function' type.",
+    });
+    expect(describeStreamPartError(raw)).toBe("Expected 'function' type.");
+  });
+
+  it('leaves every other stream error to describeStreamError', () => {
+    const raw = new APICallError({
+      message: 'invalid x-api-key',
+      url: 'https://example.com',
+      requestBodyValues: {},
+      statusCode: 401,
+    });
+    expect(describeStreamPartError(raw)).toBe(describeStreamError(raw));
   });
 });
 
@@ -652,6 +720,24 @@ describe('mapStreamToChunks', () => {
       message: 'The requested model does not exist.',
       cause: { message: 'The requested model does not exist.' },
     });
+  });
+
+  it('replaces the adapter wording when the stream closed with no finish reason', async () => {
+    const cause = new InvalidResponseDataError({
+      data: undefined,
+      message: 'Response stream ended without a finish reason.',
+    });
+    await expect(
+      drainStream(
+        mapStreamToChunks({
+          stream: makeStream([
+            { type: 'text-delta', id: 't1', text: 'partial' },
+            { type: 'error', error: cause },
+          ]),
+          chunkMeta: CHUNK_META,
+        }),
+      ),
+    ).rejects.toMatchObject({ message: INTERRUPTED_RESPONSE_MESSAGE, cause });
   });
 
   it('sets chunk metadata (id, model, object) on emitted chunks', async () => {

@@ -25,12 +25,19 @@ export type PageHeaderProps = {
 export function PageHeader({ title, start, end, children, className }: PageHeaderProps) {
   return (
     <header
-      className={cn('flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-border px-4', className)}
+      className={cn(
+        'flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card-bg px-4',
+        className,
+      )}
     >
       {start}
-      {typeof title === 'string' ? <h1 className={pageHeaderTitleClassName}>{title}</h1> : title}
+      {title != null ? (
+        <div className="min-w-0 flex-1">
+          {typeof title === 'string' ? <h1 className={pageHeaderTitleClassName}>{title}</h1> : title}
+        </div>
+      ) : null}
       {children}
-      {end != null ? <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">{end}</div> : null}
+      {end != null ? <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-2">{end}</div> : null}
     </header>
   );
 }

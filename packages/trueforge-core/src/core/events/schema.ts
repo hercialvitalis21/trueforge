@@ -4,6 +4,7 @@ import { monotonicFactory } from 'ulid';
 import {
   CompletionUsageSchema,
   EnrichedAssistantMessageSchema,
+  EnrichedToolCallSchema,
   ExtendedChunkDeltaSchema,
   FinishReasonSchema,
   InternalEnrichedAssistantMessageSchema,
@@ -11,6 +12,7 @@ import {
   LLMUserMessageSchema,
 } from '../llm/LLMTypes';
 import { ModelSchema } from '../llm/model';
+import { DecisionModelChoiceSchema } from '../llm/openaiSchemas';
 import { CurrentContextUsageSchema } from '../runtime/contextUsage';
 
 /**
@@ -38,6 +40,7 @@ export const EventType = {
   SANDBOX_CREATED: 'sandbox.created',
   THREAD_CREATED: 'thread.created',
   THREAD_DONE: 'thread.done',
+  THREAD_SWITCH_MODEL: 'thread.switch_model',
   TOOL_RESPONSE: 'tool.response',
   TOOL_APPROVAL_REQUIRED: 'tool.approval_required',
   TOOL_RESPONSE_REQUIRED: 'tool.response_required',
@@ -67,6 +70,16 @@ export const AgentInfoSchema = z
     model: z.string().min(1).optional().describe('Optional model override for the subagent.'),
   })
   .openapi('AgentInfo');
+
+/** Model and effort a thread resolved to. */
+export const ModelSnapshotSchema = z
+  .object({
+    name: z.string().describe('Resolved model name, `provider/model`.'),
+    effort: z.string().nullable().describe('Reasoning effort for that model. Null when none was resolved.'),
+  })
+  .openapi('ModelSnapshot');
+
+export type ModelSnapshot = z.infer<typeof ModelSnapshotSchema>;
 
 export const ApprovalDecisionAllowSchema = z
   .object({ status: z.literal('allow').describe('Allow the pending tool call(s).') })
@@ -211,8 +224,19 @@ export const FileContentPartSchema = z
   .openapi('FileContent');
 export type FileContentPart = z.infer<typeof FileContentPartSchema>;
 
+export const MAX_ATTACHED_ARTIFACTS = 10;
+
+export const ArtifactContentPartSchema = z
+  .object({
+    type: z.literal('artifact').describe('Artifact content part.'),
+    name: z.string().describe('Stored artifact name, set by the server when the turn is created.'),
+    artifact_id: z.string().min(1).describe('Id of the attached artifact.'),
+  })
+  .openapi('ArtifactContent');
+export type ArtifactContentPart = z.infer<typeof ArtifactContentPartSchema>;
+
 export const UserContentPartSchema = z
-  .discriminatedUnion('type', [TextContentPartSchema, FileContentPartSchema])
+  .discriminatedUnion('type', [TextContentPartSchema, FileContentPartSchema, ArtifactContentPartSchema])
   .openapi('UserMessageContentItem');
 export type UserContentPart = z.infer<typeof UserContentPartSchema>;
 
@@ -303,6 +327,19 @@ export const ThreadCreatedEventSchema = z
     title: z.string().describe('Human-readable thread title.'),
   })
   .openapi('ThreadCreatedEvent');
+
+export const ThreadSwitchModelEventSchema = z
+  .object({
+    type: z
+      .literal(EventType.THREAD_SWITCH_MODEL)
+      .describe('Model routing chose the model a thread runs on, before its first model call.'),
+    id: EventIdSchema,
+    created_at: z.string().describe('ISO 8601 event timestamp.'),
+    thread_id: z.string().describe('Thread the model was selected for.'),
+    model: ModelSchema,
+    decision: DecisionModelChoiceSchema,
+  })
+  .openapi('ThreadSwitchModelEvent');
 
 export const ThreadStateDoneSchema = z
   .object({
@@ -462,13 +499,30 @@ export const ToolCallRefSchema = z
   })
   .openapi('ToolCallRef');
 
+/**
+ * A ref points at a tool call in an earlier `model.message`. A full tool call carries its own
+ * name, arguments and server because the harness minted it and no model message names it.
+ * No shared literal discriminator exists, so this cannot be a discriminated union.
+ */
+export const PendingApprovalToolCallSchema = z
+  .union([ToolCallRefSchema, EnrichedToolCallSchema])
+  .openapi('PendingApprovalToolCall');
+
 export const ToolApprovalRequiredEventSchema = z
   .object({
     type: z.literal(EventType.TOOL_APPROVAL_REQUIRED).describe('One or more tool calls need human approval.'),
     id: EventIdSchema,
     created_at: z.string().describe('ISO 8601 event timestamp.'),
     thread_id: z.string().describe('Thread that owns the pending tool calls.'),
-    tool_calls: z.array(ToolCallRefSchema).describe('Tool calls waiting for approval.'),
+    sandbox_source_tool_call_id: z
+      .string()
+      .optional()
+      .describe('Sandbox tool call whose script made these calls. Absent when the model called the tool directly.'),
+    expires_at: z
+      .string()
+      .optional()
+      .describe('ISO 8601 deadline shared by every tool call here. Absent when the wait is unbounded.'),
+    tool_calls: z.array(PendingApprovalToolCallSchema).describe('Tool calls waiting for approval.'),
   })
   .openapi('ToolApprovalRequiredEvent');
 
@@ -497,6 +551,7 @@ export const AgentOutputEventSchema = z.discriminatedUnion('type', [
   ModelMessageEventSchema,
   ToolResponseEventSchema,
   ThreadCreatedEventSchema,
+  ThreadSwitchModelEventSchema,
   ThreadDoneEventSchema,
   ThreadContextCompactionStartedEventSchema,
   ThreadContextCompactionFinishedEventSchema,
@@ -528,6 +583,7 @@ export type ModelMessageEvent = z.infer<typeof ModelMessageEventSchema>;
 export type ModelMessageDeltaEvent = z.infer<typeof ModelMessageDeltaEventSchema>;
 export type ToolResponseEvent = z.infer<typeof ToolResponseEventSchema>;
 export type ThreadCreatedEvent = z.infer<typeof ThreadCreatedEventSchema>;
+export type ThreadSwitchModelEvent = z.infer<typeof ThreadSwitchModelEventSchema>;
 export type ThreadStateError = z.infer<typeof ThreadStateErrorSchema>;
 export type ThreadState = z.infer<typeof ThreadStateSchema>;
 export type ThreadDoneEvent = z.infer<typeof ThreadDoneEventSchema>;
@@ -541,6 +597,7 @@ export type MCPAuthRequiredEvent = z.infer<typeof MCPAuthRequiredEventSchema>;
 export type MCPServerInitInfo = z.infer<typeof MCPServerInitInfoSchema>;
 export type MCPInitializeEvent = z.infer<typeof MCPInitializeEventSchema>;
 export type SandboxCreatedEvent = z.infer<typeof SandboxCreatedEventSchema>;
+export type PendingApprovalToolCall = z.infer<typeof PendingApprovalToolCallSchema>;
 export type ToolApprovalRequiredEvent = z.infer<typeof ToolApprovalRequiredEventSchema>;
 export type ToolResponseRequiredEvent = z.infer<typeof ToolResponseRequiredEventSchema>;
 export type ActionRequiredEvent = z.infer<typeof ActionRequiredEventSchema>;

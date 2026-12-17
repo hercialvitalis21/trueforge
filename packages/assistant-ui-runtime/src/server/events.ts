@@ -24,6 +24,7 @@ export const EVENT_TYPE = {
   SANDBOX_CREATED: 'sandbox.created',
   THREAD_CREATED: 'thread.created',
   THREAD_DONE: 'thread.done',
+  THREAD_SWITCH_MODEL: 'thread.switch_model',
   TOOL_APPROVAL_REQUIRED: 'tool.approval_required',
   TOOL_RESPONSE: 'tool.response',
   TOOL_RESPONSE_REQUIRED: 'tool.response_required',
@@ -40,7 +41,10 @@ export const EVENT_TYPE = {
 export const TOOL_INFO_TYPE = {
   MCP: 'mcp',
   TRUEFORGE_SYSTEM: 'trueforge-system',
+  TRUEFOUNDRY_SYSTEM: 'truefoundry-system',
 } as const;
+
+export type SystemToolInfoType = typeof TOOL_INFO_TYPE.TRUEFORGE_SYSTEM | typeof TOOL_INFO_TYPE.TRUEFOUNDRY_SYSTEM;
 
 export const SYSTEM_TOOL_NAME = {
   ASK_USER_QUESTION: 'ask_user_question',
@@ -57,7 +61,7 @@ export interface ToolCallFunction {
 }
 
 export type ToolInfo =
-  | { type: typeof TOOL_INFO_TYPE.TRUEFORGE_SYSTEM; name: string }
+  | { type: SystemToolInfoType; name: string; serverName?: string }
   | { type: typeof TOOL_INFO_TYPE.MCP; serverId: string; serverName: string; name: string }
   | { type: string; name?: string };
 
@@ -73,6 +77,16 @@ export interface ToolCall {
 export interface ToolCallRef {
   id: string;
   sourceEventId: string;
+}
+
+/**
+ * A ref points at a tool call in an earlier `model.message`. A Code Mode script's call has no
+ * such message, so the harness mints the call and sends it whole.
+ */
+export type PendingApprovalToolCall = ToolCallRef | ToolCall;
+
+export function isPendingApprovalToolCallRef(toolCall: PendingApprovalToolCall): toolCall is ToolCallRef {
+  return 'sourceEventId' in toolCall;
 }
 
 export interface ChunkDeltaToolCall {
@@ -105,7 +119,7 @@ export interface ModelMessageEvent {
   finishReason?: string | null;
   createdAt: string;
   usage?: unknown;
-  model?: { name: string };
+  model?: { name: string; params?: { reasoningEffort?: string } };
 }
 
 export interface ModelMessageDeltaEvent {
@@ -144,7 +158,11 @@ export interface ToolApprovalRequiredEvent {
   id: string;
   createdAt: string;
   threadId: string;
-  toolCalls: ToolCallRef[];
+  /** Set when a Code Mode script made these calls; names the sandbox exec it runs inside. */
+  sandboxSourceToolCallId?: string;
+  /** Deadline shared by every call here. Absent when the wait is unbounded. */
+  expiresAt?: string;
+  toolCalls: PendingApprovalToolCall[];
 }
 
 export interface ToolResponseRequiredEvent {
@@ -174,6 +192,26 @@ export interface ThreadCreatedEvent {
   title: string;
   agentInfo: AgentInfo;
   parent: AgentParent;
+  createdAt: string;
+}
+
+export interface DecisionModelChoiceProbability {
+  value: string | boolean;
+  probability: number;
+}
+
+export interface DecisionModelChoice {
+  choice: string | boolean;
+  confidence: number;
+  probabilities: DecisionModelChoiceProbability[];
+}
+
+export interface ThreadSwitchModelEvent {
+  type: typeof EVENT_TYPE.THREAD_SWITCH_MODEL;
+  id: string;
+  threadId: string;
+  model: { name: string; params?: { reasoningEffort?: string } };
+  decision: DecisionModelChoice;
   createdAt: string;
 }
 
@@ -300,6 +338,7 @@ export type TurnEvent =
   | ModelMessageEvent
   | ToolResponseEvent
   | ThreadCreatedEvent
+  | ThreadSwitchModelEvent
   | ThreadDoneEvent
   | ThreadContextCompactionStartedEvent
   | ThreadContextCompactionFinishedEvent

@@ -10,6 +10,7 @@ import { useOptionalShellMode } from '../server/ShellModeContext.js';
 import type { AgentSpec } from '../server/types.js';
 import { useSlot } from '../theme/SlotsProvider.js';
 import { getErrorMessage } from '../utils/getErrorMessage.js';
+import { modelSelectionKey } from './draft/autoModel.js';
 import { auiButtonClass } from './lib/buttonClasses.js';
 import { cloneAgentSpec } from './lib/cloneAgentSpec.js';
 import { Button } from './primitives/Button.js';
@@ -98,11 +99,11 @@ export function AgentOverflowMenu({
     if (!canCreate || builder == null || cloneSpec == null) return;
     const normalizedName = cloneName.trim();
     const normalizedDescription = cloneDescription.trim();
-    if (!normalizedName || !normalizedDescription || !cloneSpec.model.name.trim()) return;
+    if (!normalizedName || !normalizedDescription || !modelSelectionKey(cloneSpec.model).trim()) return;
     setBusy(true);
     setCloneError(null);
     try {
-      await builder.saveAgent({
+      const result = await builder.saveAgent({
         agentName: normalizedName,
         description: normalizedDescription,
         agentSpec: cloneSpec,
@@ -115,6 +116,7 @@ export function AgentOverflowMenu({
       });
       setCloneOpen(false);
       setCloneSpec(null);
+      shell?.openLibraryAgent(result.agentId ?? normalizedName);
     } catch (caught) {
       setCloneError(getErrorMessage(caught, 'Could not clone agent'));
     } finally {
@@ -149,7 +151,7 @@ export function AgentOverflowMenu({
         trigger={
           <button
             type="button"
-            className={auiButtonClass({ variant: 'ghost', size: 'icon' })}
+            className={auiButtonClass({ variant: 'ghost', size: 'icon', className: 'h-8 w-6' })}
             aria-label={`Actions for ${agentName}`}
           >
             <Icon name="ellipsis-vertical" />

@@ -22,23 +22,29 @@ function renderEditor({
   spec,
   onChange,
   serverTools = tools,
+  toolsError = null,
+  connectors = [{ id: 'linear', name: 'Linear', authenticated: true }],
+  activeConnectorId = 'linear',
 }: {
   spec: AgentSpec;
   onChange: (next: AgentSpec) => void;
   serverTools?: McpToolSelection[];
+  toolsError?: string | null;
+  connectors?: Array<{ id: string; name: string; authenticated: boolean }>;
+  activeConnectorId?: string | null;
 }) {
   return render(
     <SlotsProvider>
       <AgentMcpEditorContent
         spec={spec}
-        connectors={[{ id: 'linear', name: 'Linear', authenticated: true }]}
+        connectors={connectors}
         query=""
-        activeConnectorId="linear"
+        activeConnectorId={activeConnectorId}
         tools={serverTools}
         connectorLoading={false}
         connectorError={null}
         toolsLoading={false}
-        toolsError={null}
+        toolsError={toolsError}
         onQueryChange={vi.fn()}
         onSelectConnector={vi.fn()}
         onRetryTools={vi.fn()}
@@ -49,7 +55,7 @@ function renderEditor({
 }
 
 const mountedSpec: AgentSpec = {
-  model: { name: 'openai/gpt' },
+  model: { type: 'fixed', name: 'openai/gpt' },
   mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'] }],
 };
 
@@ -75,7 +81,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     const onChange = vi.fn();
     renderEditor({
       spec: {
-        model: { name: 'openai/gpt' },
+        model: { type: 'fixed', name: 'openai/gpt' },
         mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: [] }],
       },
       onChange,
@@ -84,7 +90,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Require approval for list_items' }));
 
     expect(onChange).toHaveBeenCalledWith({
-      model: { name: 'openai/gpt' },
+      model: { type: 'fixed', name: 'openai/gpt' },
       mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: ['list_items'] }],
     });
   });
@@ -93,7 +99,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     const onChange = vi.fn();
     renderEditor({
       spec: {
-        model: { name: 'openai/gpt' },
+        model: { type: 'fixed', name: 'openai/gpt' },
         mcpServers: [
           { id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: ['@write', '@destructive'] },
         ],
@@ -104,7 +110,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Require approval for list_items' }));
 
     expect(onChange).toHaveBeenCalledWith({
-      model: { name: 'openai/gpt' },
+      model: { type: 'fixed', name: 'openai/gpt' },
       mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: ['@all'] }],
     });
   });
@@ -113,7 +119,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     const onChange = vi.fn();
     renderEditor({
       spec: {
-        model: { name: 'openai/gpt' },
+        model: { type: 'fixed', name: 'openai/gpt' },
         mcpServers: [
           { id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: ['@destructive'] },
         ],
@@ -124,7 +130,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Require approval for delete_item' }));
 
     expect(onChange).toHaveBeenCalledWith({
-      model: { name: 'openai/gpt' },
+      model: { type: 'fixed', name: 'openai/gpt' },
       mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: [] }],
     });
   });
@@ -133,7 +139,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     const onChange = vi.fn();
     renderEditor({
       spec: {
-        model: { name: 'openai/gpt' },
+        model: { type: 'fixed', name: 'openai/gpt' },
         mcpServers: [
           { id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: ['@destructive'] },
         ],
@@ -144,7 +150,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Require approval for rename_item' }));
 
     expect(onChange).toHaveBeenCalledWith({
-      model: { name: 'openai/gpt' },
+      model: { type: 'fixed', name: 'openai/gpt' },
       mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'] }],
     });
   });
@@ -153,7 +159,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     const onChange = vi.fn();
     renderEditor({
       spec: {
-        model: { name: 'openai/gpt' },
+        model: { type: 'fixed', name: 'openai/gpt' },
         mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: [] }],
       },
       onChange,
@@ -162,7 +168,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Require approval for all destructive tools' }));
 
     expect(onChange).toHaveBeenCalledWith({
-      model: { name: 'openai/gpt' },
+      model: { type: 'fixed', name: 'openai/gpt' },
       mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: ['@destructive'] }],
     });
   });
@@ -171,7 +177,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     const onChange = vi.fn();
     renderEditor({
       spec: {
-        model: { name: 'openai/gpt' },
+        model: { type: 'fixed', name: 'openai/gpt' },
         mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: [] }],
       },
       onChange,
@@ -180,7 +186,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Require approval for all other tools' }));
 
     expect(onChange).toHaveBeenCalledWith({
-      model: { name: 'openai/gpt' },
+      model: { type: 'fixed', name: 'openai/gpt' },
       mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: ['@write'] }],
     });
   });
@@ -196,7 +202,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     fireEvent.click(destructiveToggle);
 
     expect(onChange).toHaveBeenCalledWith({
-      model: { name: 'openai/gpt' },
+      model: { type: 'fixed', name: 'openai/gpt' },
       mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: ['@write'] }],
     });
   });
@@ -213,7 +219,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
   it('hides approval controls for tools that are not enabled', () => {
     renderEditor({
       spec: {
-        model: { name: 'openai/gpt' },
+        model: { type: 'fixed', name: 'openai/gpt' },
         mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['delete_item'] }],
       },
       onChange: vi.fn(),
@@ -227,7 +233,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
   it('hides a section approval toggle when none of its tools are enabled', () => {
     renderEditor({
       spec: {
-        model: { name: 'openai/gpt' },
+        model: { type: 'fixed', name: 'openai/gpt' },
         mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['rename_item'] }],
       },
       onChange: vi.fn(),
@@ -240,17 +246,178 @@ describe('AgentMcpEditorContent tool approvals', () => {
   });
 
   it('shows no approval controls until the server is added', () => {
-    renderEditor({ spec: { model: { name: 'openai/gpt' } }, onChange: vi.fn() });
+    renderEditor({ spec: { model: { type: 'fixed', name: 'openai/gpt' } }, onChange: vi.fn() });
 
     expect(screen.queryByRole('button', { name: /^Require approval for/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('switch', { name: /^Require approval for/ })).not.toBeInTheDocument();
+  });
+
+  it('lets a mounted server clear approvals when tool listing fails', () => {
+    const onChange = vi.fn();
+    renderEditor({
+      spec: mountedSpec,
+      onChange,
+      serverTools: [],
+      toolsError: 'Failed to list tools',
+    });
+
+    const trigger = screen.getByRole('button', { name: 'Require tool approvals for this server' });
+    expect(trigger).toHaveTextContent('Destructive only');
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'Never' }));
+
+    expect(onChange).toHaveBeenCalledWith({
+      model: { type: 'fixed', name: 'openai/gpt' },
+      mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: [] }],
+    });
+  });
+
+  it('writes @all when All tools is chosen while tool listing failed', () => {
+    const onChange = vi.fn();
+    renderEditor({
+      spec: {
+        model: { type: 'fixed', name: 'openai/gpt' },
+        mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: [] }],
+      },
+      onChange,
+      serverTools: [],
+      toolsError: 'Failed to list tools',
+    });
+
+    const trigger = screen.getByRole('button', { name: 'Require tool approvals for this server' });
+    expect(trigger).toHaveTextContent('Never');
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('option', { name: 'All tools' }));
+
+    expect(onChange).toHaveBeenCalledWith({
+      model: { type: 'fixed', name: 'openai/gpt' },
+      mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: ['@all'] }],
+    });
+  });
+
+  it('shows All tools in the server approval dropdown when the server gates every tool', () => {
+    renderEditor({
+      spec: {
+        model: { type: 'fixed', name: 'openai/gpt' },
+        mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: ['@all'] }],
+      },
+      onChange: vi.fn(),
+      serverTools: [],
+      toolsError: 'Failed to list tools',
+    });
+
+    expect(screen.getByRole('button', { name: 'Require tool approvals for this server' })).toHaveTextContent(
+      'All tools',
+    );
+  });
+
+  it('shows the Failed to load tools title and the BE error description', () => {
+    renderEditor({
+      spec: mountedSpec,
+      onChange: vi.fn(),
+      serverTools: [],
+      toolsError: 'Upstream timed out while listing tools',
+    });
+
+    expect(screen.getByText('Failed to load tools')).toBeInTheDocument();
+    expect(screen.getByText('Upstream timed out while listing tools')).toBeInTheDocument();
+  });
+
+  it('shows the approval badge in selected tools only while approvals are not Never', () => {
+    const failed = { serverTools: [], toolsError: 'Failed to list tools' };
+    const on = renderEditor({ spec: mountedSpec, onChange: vi.fn(), ...failed });
+    expect(screen.getByText('approval')).toBeInTheDocument();
+    on.unmount();
+
+    renderEditor({
+      spec: {
+        model: { type: 'fixed', name: 'openai/gpt' },
+        mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['@all'], requireApprovalForTools: [] }],
+      },
+      onChange: vi.fn(),
+      ...failed,
+    });
+    expect(screen.queryByText('approval')).not.toBeInTheDocument();
+  });
+
+  it("badges ALL TOOLS per mount from that mount's selectors when tools are unloaded", () => {
+    renderEditor({
+      spec: {
+        model: { type: 'fixed', name: 'openai/gpt' },
+        mcpServers: [
+          { id: 'linear', name: 'Linear', enableTools: ['@all'] },
+          { id: 'slack', name: 'Slack', enableTools: ['@all'], requireApprovalForTools: [] },
+        ],
+      },
+      onChange: vi.fn(),
+      serverTools: [],
+      toolsError: 'Failed to list tools',
+      connectors: [
+        { id: 'linear', name: 'Linear', authenticated: true },
+        { id: 'slack', name: 'Slack', authenticated: true },
+      ],
+      activeConnectorId: 'linear',
+    });
+
+    // Active Linear uses the default approval policy; Slack is Never — do not reuse Linear’s flag.
+    expect(screen.getAllByText('ALL TOOLS ENABLED')).toHaveLength(2);
+    expect(screen.getAllByText('approval')).toHaveLength(1);
+  });
+
+  it('badges a selected tool without annotations only for @all or an exact name match', () => {
+    const failed = { serverTools: [], toolsError: 'Failed to list tools' };
+    const mismatched = renderEditor({
+      spec: {
+        model: { type: 'fixed', name: 'openai/gpt' },
+        mcpServers: [
+          {
+            id: 'linear',
+            name: 'Linear',
+            enableTools: ['delete_item'],
+            requireApprovalForTools: ['export_customer_data'],
+          },
+        ],
+      },
+      onChange: vi.fn(),
+      ...failed,
+    });
+    expect(screen.queryByText('approval')).not.toBeInTheDocument();
+    mismatched.unmount();
+
+    renderEditor({
+      spec: {
+        model: { type: 'fixed', name: 'openai/gpt' },
+        mcpServers: [
+          {
+            id: 'linear',
+            name: 'Linear',
+            enableTools: ['delete_item'],
+            requireApprovalForTools: ['delete_item'],
+          },
+        ],
+      },
+      onChange: vi.fn(),
+      ...failed,
+    });
+    expect(screen.getByText('approval')).toBeInTheDocument();
+  });
+
+  it('hides the server approval dropdown until the server is mounted', () => {
+    renderEditor({
+      spec: { model: { type: 'fixed', name: 'openai/gpt' } },
+      onChange: vi.fn(),
+      serverTools: [],
+      toolsError: 'Failed to list tools',
+    });
+
+    expect(screen.queryByRole('button', { name: 'Require tool approvals for this server' })).not.toBeInTheDocument();
   });
 
   it('gates only the enabled destructive tools', () => {
     const onChange = vi.fn();
     renderEditor({
       spec: {
-        model: { name: 'openai/gpt' },
+        model: { type: 'fixed', name: 'openai/gpt' },
         mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['delete_item'], requireApprovalForTools: [] }],
       },
       onChange,
@@ -260,7 +427,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Require approval for all destructive tools' }));
 
     expect(onChange).toHaveBeenCalledWith({
-      model: { name: 'openai/gpt' },
+      model: { type: 'fixed', name: 'openai/gpt' },
       mcpServers: [
         { id: 'linear', name: 'Linear', enableTools: ['delete_item'], requireApprovalForTools: ['delete_item'] },
       ],
@@ -270,7 +437,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
   it('summarizes how many selected tools need approval', () => {
     renderEditor({
       spec: {
-        model: { name: 'openai/gpt' },
+        model: { type: 'fixed', name: 'openai/gpt' },
         mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['list_items', 'rename_item', 'delete_item'] }],
       },
       onChange: vi.fn(),
@@ -283,12 +450,12 @@ describe('AgentMcpEditorContent tool approvals', () => {
 
   it('enables every tool in a section from its Enable all switch', () => {
     const onChange = vi.fn();
-    renderEditor({ spec: { model: { name: 'openai/gpt' } }, onChange });
+    renderEditor({ spec: { model: { type: 'fixed', name: 'openai/gpt' } }, onChange });
 
     fireEvent.click(screen.getByRole('switch', { name: 'Enable all destructive tools' }));
 
     expect(onChange).toHaveBeenCalledWith({
-      model: { name: 'openai/gpt' },
+      model: { type: 'fixed', name: 'openai/gpt' },
       mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['delete_item'] }],
     });
   });
@@ -297,7 +464,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     const onChange = vi.fn();
     renderEditor({
       spec: {
-        model: { name: 'openai/gpt' },
+        model: { type: 'fixed', name: 'openai/gpt' },
         mcpServers: [
           {
             id: 'linear',
@@ -313,7 +480,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'rename_item' }));
 
     expect(onChange).toHaveBeenCalledWith({
-      model: { name: 'openai/gpt' },
+      model: { type: 'fixed', name: 'openai/gpt' },
       mcpServers: [
         {
           id: 'linear',
@@ -328,7 +495,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     const onChange = vi.fn();
     renderEditor({
       spec: {
-        model: { name: 'openai/gpt' },
+        model: { type: 'fixed', name: 'openai/gpt' },
         mcpServers: [{ id: 'linear', name: 'Linear', enableTools: ['list_items'], requireApprovalForTools: [] }],
       },
       onChange,
@@ -337,7 +504,7 @@ describe('AgentMcpEditorContent tool approvals', () => {
     fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'delete_item' }));
 
     expect(onChange).toHaveBeenCalledWith({
-      model: { name: 'openai/gpt' },
+      model: { type: 'fixed', name: 'openai/gpt' },
       mcpServers: [
         {
           id: 'linear',

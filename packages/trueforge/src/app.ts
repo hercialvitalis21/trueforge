@@ -11,28 +11,27 @@ import { randomUUID } from 'node:crypto';
 import type { Configuration } from 'openid-client';
 import type { Logger } from 'winston';
 import { createAgentsRouter } from './apis/agents';
+import { createArtifactsRouter } from './apis/artifacts';
 import { createAuthRouter } from './apis/auth';
 import { createCapabilitiesRouter } from './apis/capabilities';
 import { createCatalogRouter } from './apis/catalog';
+import { createChannelsRouter } from './apis/channels';
 import { createConfigurationRouter } from './apis/configuration';
 import { createMcpOAuthRouter } from './apis/mcpOAuth';
 import { createMcpServersRouter } from './apis/mcpServers';
 import { createModelsRouter } from './apis/models';
 import { createPermissionsRouter } from './apis/permissions';
+import { createRoleAssignmentsRouter } from './apis/roleAssignments';
 import { createSandboxEnvironmentBuildRouter } from './apis/sandboxEnvironmentBuild';
 import { createSandboxEnvironmentsRouter } from './apis/sandboxEnvironments';
 import { createScheduleExecutionRouter, createSchedulesRouter } from './apis/schedules';
 import { createInternalMetricsRouter } from './apis/sessionMetrics';
-import { createSessionsRouter, registerInternalSessionsRoutes } from './apis/sessions';
+import { createInternalSessionsRouter, createSessionsRouter } from './apis/sessions';
 import { createSettingsRouter } from './apis/settings';
 import { createAvailableSkillsRouter } from './apis/skills';
-import {
-  createTurnsRouter,
-  registerInternalSessionTurnRoutes,
-  type ResolveTurnExecutionStoresInput,
-  type TurnExecutionStores,
-} from './apis/turns';
+import { createTurnsRouter, type ResolveTurnExecutionStoresInput, type TurnExecutionStores } from './apis/turns';
 import { createUsersRouter } from './apis/users';
+import { createSlackWebhookRouter, SLACK_WEBHOOK_PATH } from './apis/webhook';
 import type { Authenticator } from './auth/authenticator';
 import type { Authorizer } from './auth/authorizer';
 import { areCatalogSettingsAvailable, resolveRequestContext, type RequestContext } from './auth/identity';
@@ -43,6 +42,7 @@ import {
   createAuthOrServiceKeyMiddleware,
   tryAuthenticate,
 } from './auth/middleware';
+import type { DecisionModelCatalog } from './catalog/DecisionModelCatalog';
 import type { McpCatalog } from './catalog/McpCatalog';
 import type { MemoryCatalog } from './catalog/MemoryCatalog';
 import type { ModelCatalog } from './catalog/ModelCatalog';
@@ -52,7 +52,10 @@ import type { WebSearchCatalog } from './catalog/WebSearchCatalog';
 import configuration, { getPublicUiBasePath, getTrueForgeAuthMode, TrueForgeAuthMode } from './config';
 import type { IAccessControlStore } from './db/accessControlStore';
 import type { AgentRecord, IAgentStore } from './db/agentStore';
+import type { IArtifactStore } from './db/artifactStore';
+import type { IChannelStore } from './db/channelStore';
 import type { IConfigurationStore } from './db/configurationStore';
+import type { IDecisionModelStore } from './db/decisionModelStore';
 import type { IMcpServerWithAuthStore } from './db/mcpServerStore';
 import type { IMemoryProviderStore } from './db/memoryProviderStore';
 import type { IModelProviderStore } from './db/modelProviderStore';
@@ -61,10 +64,13 @@ import type { ISandboxProviderStore } from './db/sandboxProviderStore';
 import type { IScheduleStore } from './db/scheduleStore';
 import type { ISessionMetricsStore } from './db/sessionMetricsStore';
 import type { ISkillStore } from './db/skillStore';
+import type { ITeamStore } from './db/teamStore';
 import type { WithTransaction } from './db/transaction';
 import type { IUserStore } from './db/userStore';
+import type { IVirtualAccountStore } from './db/virtualAccountStore';
 import type { IWebSearchProviderStore } from './db/webSearchProviderStore';
 import type { HttpMetrics } from './http/prometheus';
+import { createServerTimingMiddleware } from './http/serverTiming';
 import { createClientCertificateMiddleware } from './http/tls';
 import { runWithLogContext, updateLogContext, type LogContext } from './logger';
 import type { IOAuthTokenStore } from './mcp/auth/types';
@@ -73,9 +79,11 @@ import { createTrueForgeMcpRouter } from './mcp/server/trueforge/route';
 import { compileMcpTools, type CompiledMcpTool } from './mcp/server/trueforge/server';
 import type { MemoryProviderCache } from './memory/providers';
 import { PACKAGE_VERSION } from './packageVersion';
+import type { ResolveObjectStore } from './resolvers';
 import { OPENAPI_DOCUMENT_TAGS } from './routes/openapiTags';
 import type { ActiveTurnRegistry } from './runtime/activeTurns';
 import type { EventSubscriptionRegistry } from './runtime/event-subscription';
+import type { ResolveModelRouting } from './runtime/modelRouting';
 import { InvalidCronError } from './schemas/schedule';
 import { zodErrorResponse, zodValidationHook } from './zodErrorResponse';
 
@@ -301,6 +309,8 @@ export interface ServerDeps<TTransaction> {
   authenticator: Authenticator;
   /** Startup-selected agent authorization policy. */
   authorizer: Authorizer;
+  /** Whether Auto can route for a tenant, and with which decision model. */
+  resolveModelRouting: ResolveModelRouting;
   /** Hands out each turn's resumable event stream to the create and subscribe handlers. */
   eventSubscriptions: EventSubscriptionRegistry<TurnStreamingEvent>;
   logger: Logger;
@@ -321,6 +331,8 @@ export interface ServerDeps<TTransaction> {
   resolveMcpServerStore: (input: ResolveMcpServerStoreInput) => IMcpServerWithAuthStore<TTransaction>;
   /** Per-request store: DB singleton, or a token-bound TrueFoundry store in TrueFoundry mode. */
   resolveModelProviderStore: (input: ResolveModelProviderStoreInput) => IModelProviderStore<TTransaction>;
+  /** Object store for a tenant's artifacts; undefined when artifacts are off for the tenant. */
+  resolveObjectStore: ResolveObjectStore;
   /** Per-request store: DB git skills, or TrueFoundry registry catalog in TrueFoundry mode. */
   resolveSkillStore: (input: ResolveSkillStoreInput) => ISkillStore<TTransaction>;
   /**
@@ -341,19 +353,27 @@ export interface ServerDeps<TTransaction> {
   /** DB singleton, or the env-backed shared store in TrueFoundry mode. */
   sandboxProviderStore: ISandboxProviderStore<TTransaction>;
   scheduleStore: IScheduleStore<TTransaction>;
+  channelStore: IChannelStore<TTransaction>;
+  artifactStore: IArtifactStore;
   sessionMetricsStore: ISessionMetricsStore;
   sessions: Sessions<TTransaction>;
   sessionStore: ISessionStore<TTransaction>;
   skillCatalog: SkillCatalog;
   tokenStore: IOAuthTokenStore<TTransaction>;
+  /** Tenant teams that artifacts can be shared with. */
+  teamStore: ITeamStore;
   /** Tenant users that sessions can be shared with. */
   userStore: IUserStore;
+  /** Tenant virtual accounts that artifacts can be shared with. */
+  virtualAccountStore: IVirtualAccountStore;
   webSearchCatalog: WebSearchCatalog;
   /** DB singleton, or the env-backed shared store in TrueFoundry mode. */
   webSearchProviderStore: IWebSearchProviderStore<TTransaction>;
   memoryCatalog: MemoryCatalog;
+  decisionModelCatalog: DecisionModelCatalog;
   /** DB singleton, or the platform's env-backed provider in TrueFoundry mode. */
   memoryProviderStore: IMemoryProviderStore<TTransaction>;
+  decisionModelStore: IDecisionModelStore<TTransaction>;
   /** Shared across turns so memory providers keep their caches. */
   memoryProviders: MemoryProviderCache;
   /** Tenant-wide feature switches; DB-backed in every mode. */
@@ -377,6 +397,7 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
   const authEnabled = getTrueForgeAuthMode() !== TrueForgeAuthMode.Standalone;
   const resolveHttpAgentStore = (c: Context) => deps.resolveAgentStore(resolveRequestContext(c));
   const httpMetrics = deps.httpMetrics;
+  app.use('*', createServerTimingMiddleware());
   app.use('*', createRequestLogContextMiddleware());
   app.use('/api/v1/sessions/:session_id/*', createSessionPathLogContextMiddleware());
   app.use('/api/v1/sessions/:session_id/turns/:turn_id/*', createSessionPathLogContextMiddleware());
@@ -396,6 +417,7 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
     createAuthRouter({
       oidcClient: deps.oidcClient,
       logger: deps.logger,
+      authenticator: deps.authenticator,
       authMiddleware,
     }),
   );
@@ -411,6 +433,8 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
         webSearchProviderStore: deps.webSearchProviderStore,
         configurationStore: deps.configurationStore,
         memoryProviderStore: deps.memoryProviderStore,
+        resolveModelProviderStore: c => deps.resolveModelProviderStore({ c }),
+        resolveModelRouting: deps.resolveModelRouting,
         userStore: deps.userStore,
         withTransaction: deps.withTransaction,
         logger: deps.logger,
@@ -424,6 +448,7 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
     withAuth(
       createModelsRouter({
         resolveModelProviderStore: c => deps.resolveModelProviderStore({ c }),
+        configurationStore: deps.configurationStore,
         withTransaction: deps.withTransaction,
         resolveRequestContext,
       }),
@@ -440,6 +465,7 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
         sandboxCatalog: deps.sandboxCatalog,
         webSearchCatalog: deps.webSearchCatalog,
         memoryCatalog: deps.memoryCatalog,
+        decisionModelCatalog: deps.decisionModelCatalog,
       }),
       authMiddleware,
     ),
@@ -492,6 +518,7 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
         webSearchProviderStore: deps.webSearchProviderStore,
         memoryProviderStore: deps.memoryProviderStore,
         configurationStore: deps.configurationStore,
+        resolveModelRouting: deps.resolveModelRouting,
         withTransaction: deps.withTransaction,
         resolveRequestContext,
         authorizer: deps.authorizer,
@@ -515,6 +542,7 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
   const scheduleTurnExecutionRouterDeps = {
     activeTurns: deps.activeTurns,
     agentStore: deps.agentStore,
+    resolveModelRouting: deps.resolveModelRouting,
     eventSubscriptions: deps.eventSubscriptions,
     logger: deps.logger,
     resolveMcpServerStore: deps.resolveMcpServerStore,
@@ -526,6 +554,8 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
     sessions: deps.sessions,
     sessionStore: deps.sessionStore,
     webSearchProviderStore: deps.webSearchProviderStore,
+    configurationStore: deps.configurationStore,
+    redis: deps.redis,
   };
   app.route(
     '/api/internal/schedules',
@@ -555,6 +585,56 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
       authMiddleware,
     ),
   );
+  app.route(
+    '/api/v1/channels',
+    withAuth(
+      createChannelsRouter({
+        channelStore: deps.channelStore,
+        resolveAgentStore: resolveHttpAgentStore,
+        withTransaction: deps.withTransaction,
+        resolveRequestContext,
+        authorizer: deps.authorizer,
+      }),
+      authMiddleware,
+    ),
+  );
+  app.route(
+    SLACK_WEBHOOK_PATH,
+    createSlackWebhookRouter({
+      ...scheduleTurnExecutionRouterDeps,
+      channelStore: deps.channelStore,
+    }),
+  );
+  app.route(
+    '/api/v1/artifacts',
+    withAuth(
+      createArtifactsRouter({
+        authorizer: deps.authorizer,
+        accessControlStore: deps.accessControlStore,
+        artifactStore: deps.artifactStore,
+        teamStore: deps.teamStore,
+        resolveObjectStore: deps.resolveObjectStore,
+        resolveRequestContext,
+      }),
+      authMiddleware,
+    ),
+  );
+  app.route(
+    '/api/v1/role-assignments',
+    withAuth(
+      createRoleAssignmentsRouter({
+        authorizer: deps.authorizer,
+        accessControlStore: deps.accessControlStore,
+        resourceStores: { artifact: deps.artifactStore },
+        teamStore: deps.teamStore,
+        userStore: deps.userStore,
+        virtualAccountStore: deps.virtualAccountStore,
+        resolveRequestContext,
+        withTransaction: deps.withTransaction,
+      }),
+      authMiddleware,
+    ),
+  );
   // Registered before /api/v1/settings: tenant-wide switches are admin-gated in every mode,
   // while the catalog settings below stay closed in TrueFoundry mode.
   app.route(
@@ -562,6 +642,8 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
     withAuth(
       createConfigurationRouter({
         resolveConfigurationStore: () => deps.configurationStore,
+        resolveModelProviderStore: c => deps.resolveModelProviderStore({ c }),
+        resolveModelRouting: deps.resolveModelRouting,
         resolveRequestContext,
       }),
       adminAuthMiddleware,
@@ -579,6 +661,7 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
         sandboxEnvironmentStore: deps.sandboxEnvironmentStore,
         webSearchProviderStore: deps.webSearchProviderStore,
         memoryProviderStore: deps.memoryProviderStore,
+        decisionModelStore: deps.decisionModelStore,
         resolveAgentStore: resolveHttpAgentStore,
         withTransaction: deps.withTransaction,
         logger: deps.logger,
@@ -587,40 +670,28 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
       catalogAdminAuthMiddleware,
     ),
   );
-  // Same prefix as public sessions; path-scoped auth (JWT vs service key) — do not wrap with withAuth('*').
-  const internalSessionsRouter = new OpenAPIHono();
-  internalSessionsRouter.use('/get-or-create-by-external-id', authMiddleware);
-  internalSessionsRouter.use('/:session_id/turns', scheduleExecutionAuthMiddleware);
-  registerInternalSessionsRoutes(internalSessionsRouter, {
-    accessControlStore: deps.accessControlStore,
-    authorizer: deps.authorizer,
-    resolveAgentStore: resolveHttpAgentStore,
-    resolveMcpServerStore: deps.resolveMcpServerStore,
-    resolveModelProviderStore: deps.resolveModelProviderStore,
-    resolveRequestContext,
-    resolveSkillStore: deps.resolveSkillStore,
-    sandboxEnvironmentStore: deps.sandboxEnvironmentStore,
-    sandboxProviderStore: deps.sandboxProviderStore,
-    sessions: deps.sessions,
-    webSearchProviderStore: deps.webSearchProviderStore,
-    memoryProviderStore: deps.memoryProviderStore,
-    configurationStore: deps.configurationStore,
-  });
-  registerInternalSessionTurnRoutes(internalSessionsRouter, {
-    activeTurns: deps.activeTurns,
-    agentStore: deps.agentStore,
-    eventSubscriptions: deps.eventSubscriptions,
-    logger: deps.logger,
-    resolveMcpServerStore: deps.resolveMcpServerStore,
-    resolveModelProviderStore: deps.resolveModelProviderStore,
-    resolveTurnSkillsStore: deps.resolveTurnSkillsStore,
-    sandboxEnvironmentStore: deps.sandboxEnvironmentStore,
-    sandboxProviderStore: deps.sandboxProviderStore,
-    sessions: deps.sessions,
-    sessionStore: deps.sessionStore,
-    webSearchProviderStore: deps.webSearchProviderStore,
-  });
-  app.route('/api/internal/sessions', internalSessionsRouter);
+  app.route(
+    '/api/internal/sessions',
+    withAuth(
+      createInternalSessionsRouter({
+        accessControlStore: deps.accessControlStore,
+        authorizer: deps.authorizer,
+        resolveAgentStore: resolveHttpAgentStore,
+        resolveMcpServerStore: deps.resolveMcpServerStore,
+        resolveModelProviderStore: deps.resolveModelProviderStore,
+        resolveRequestContext,
+        resolveSkillStore: deps.resolveSkillStore,
+        sandboxEnvironmentStore: deps.sandboxEnvironmentStore,
+        sandboxProviderStore: deps.sandboxProviderStore,
+        sessions: deps.sessions,
+        webSearchProviderStore: deps.webSearchProviderStore,
+        memoryProviderStore: deps.memoryProviderStore,
+        configurationStore: deps.configurationStore,
+        resolveModelRouting: deps.resolveModelRouting,
+      }),
+      authMiddleware,
+    ),
+  );
   app.route(
     '/api/internal/metrics',
     withAuth(
@@ -642,6 +713,9 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
         scheduleStore: deps.scheduleStore,
         sandboxEnvironmentStore: deps.sandboxEnvironmentStore,
         sessionStore: deps.sessionStore,
+        artifactStore: deps.artifactStore,
+        accessControlStore: deps.accessControlStore,
+        teamStore: deps.teamStore,
         resolveRequestContext,
       }),
       authMiddleware,
@@ -663,18 +737,22 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
     createTurnsRouter({
       accessControlStore: deps.accessControlStore,
       activeTurns: deps.activeTurns,
+      artifactStore: deps.artifactStore,
       authorizer: deps.authorizer,
+      resolveModelRouting: deps.resolveModelRouting,
       eventSubscriptions: deps.eventSubscriptions,
       logger: deps.logger,
       redis: deps.redis,
       requestReplyRouter: deps.requestReplyRouter,
       resolveAgentStore: deps.resolveAgentStore,
+      resolveObjectStore: deps.resolveObjectStore,
       resolveRequestContext,
       resolveTurnExecutionStores: deps.resolveTurnExecutionStores,
       sandboxEnvironmentStore: deps.sandboxEnvironmentStore,
       sandboxProviderStore: deps.sandboxProviderStore,
       sessions: deps.sessions,
       sessionStore: deps.sessionStore,
+      teamStore: deps.teamStore,
     }),
   );
   app.route('/api/v1/sessions', turnsRouter);
@@ -684,6 +762,7 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
       createSessionsRouter({
         accessControlStore: deps.accessControlStore,
         activeTurns: deps.activeTurns,
+        artifactStore: deps.artifactStore,
         authorizer: deps.authorizer,
         logger: deps.logger,
         redis: deps.redis,
@@ -701,6 +780,7 @@ export function createServerApp<TTransaction>(deps: ServerDeps<TTransaction>) {
         webSearchProviderStore: deps.webSearchProviderStore,
         memoryProviderStore: deps.memoryProviderStore,
         configurationStore: deps.configurationStore,
+        resolveModelRouting: deps.resolveModelRouting,
         withTransaction: deps.withTransaction,
       }),
       authMiddleware,

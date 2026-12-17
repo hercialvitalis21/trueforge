@@ -8,6 +8,7 @@ import { createOpenAI } from '@ai-sdk/openai';
 import type { OpenAICompatibleProviderOptions } from '@ai-sdk/openai-compatible';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { JSONObject } from '@ai-sdk/provider';
+import { InvalidResponseDataError } from '@ai-sdk/provider';
 import type { ProviderOptions, ReasoningPart } from '@ai-sdk/provider-utils';
 import type {
   AssistantContent,
@@ -38,7 +39,7 @@ import { ModelProviderError } from '../errors';
 import { getOperationMetrics, httpStatusClass, type OutboundHttpStatusClass } from '../observability/operationMetrics';
 import { describeUnknownError, extractErrorLogFields, isReportableError } from '../util/errorLogFields';
 import { modelSsrfFetch } from '../util/outboundFetch';
-import type { ILLM, LLMCreateParams, LLMCreateParamsStreaming, LLMRequestOptions } from './ILLM';
+import type { ILLM, LLMCreateParams, LLMCreateParamsStreaming } from './ILLM';
 import {
   type CompletionUsage,
   type ExtendedChatCompletionChunk,
@@ -46,7 +47,16 @@ import {
   type RawAssistantMessage,
   type RawAssistantMessageWithUsage,
   type ThinkingBlock,
+  type ThinkingBlockUnion,
+  ThinkingBlockUnionSchema,
 } from './LLMTypes';
+import {
+  createThinkingBlocksMetadataExtractor,
+  needsWholeBlockReplay,
+  readThinkingBlocks,
+  thinkingBlocksReplayOptions,
+} from './openAICompatibleReasoning';
+import { buildOutboundRequestHeaders, type LLMRequestOptions } from './requestOptions';
 import { resolveMaxOutputTokens } from './usage';
 
 // ---------------------------------------------------------------------------
@@ -71,6 +81,15 @@ export const VERCEL_AI_PROVIDER_NAMES = [
 ] as const;
 
 export type VercelAIProviderName = (typeof VERCEL_AI_PROVIDER_NAMES)[number];
+
+/** Types served by `@ai-sdk/openai-compatible`, whose wire shape carries thinking blocks whole. */
+const OPENAI_COMPATIBLE_PROVIDERS: ReadonlySet<VercelAIProviderName> = new Set([
+  'fireworks',
+  'zai',
+  'together',
+  'custom',
+  'truefoundry',
+]);
 
 /**
  * Adapter-facing config, camelCase throughout. Callers translate from the snake_case wire and
@@ -144,68 +163,11 @@ function compatibleModel(config: VercelAIProviderConfig): LanguageModel {
     supportsStructuredOutputs: true,
     // These endpoints omit token counts from streamed responses unless asked.
     includeUsage: true,
+    // The adapter reads no reasoning signature of its own; without this Claude replay is unsigned.
+    metadataExtractor: createThinkingBlocksMetadataExtractor(),
     ...(Object.keys(headers).length > 0 ? { headers } : {}),
   });
   return client(model.id);
-}
-
-/** Gateway header carrying stringified JSON metadata (TrueFoundry AI Gateway). */
-const X_TFY_METADATA = 'x-tfy-metadata';
-
-/**
- * Merge client defaults with per-call headers/metadata.
- * TrueFoundry also stamps anthropic-beta, forward-pings, and folds `metadata` into `x-tfy-metadata`.
- */
-export function buildOutboundRequestHeaders(input: {
-  providerType: VercelAIProviderName;
-  clientHeaders: Record<string, string>;
-  options: LLMRequestOptions | undefined;
-}): Record<string, string> {
-  let headers: Record<string, string> = {
-    ...input.clientHeaders,
-    ...input.options?.headers,
-  };
-
-  if (input.providerType !== 'truefoundry') {
-    return headers;
-  }
-
-  // More straightforward than mutating tool definitions for fine-grained tool streaming.
-  // TODO: fine-grained-tool-streaming-2025-05-14 is considered deprecated.
-  headers = {
-    ...headers,
-    'anthropic-beta': 'fine-grained-tool-streaming-2025-05-14',
-    'x-tfy-forward-pings': 'true',
-  };
-
-  const metadata = input.options?.metadata;
-  if (metadata === undefined || Object.keys(metadata).length === 0) {
-    return headers;
-  }
-
-  let existing: Record<string, string> = {};
-  const withoutMetadata: Record<string, string> = {};
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() === X_TFY_METADATA) {
-      try {
-        const parsed: unknown = JSON.parse(value);
-        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          existing = Object.fromEntries(
-            Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
-          );
-        }
-      } catch {
-        existing = {};
-      }
-      continue;
-    }
-    withoutMetadata[key] = value;
-  }
-
-  return {
-    ...withoutMetadata,
-    [X_TFY_METADATA]: JSON.stringify({ ...existing, ...metadata }),
-  };
 }
 
 export function buildLanguageModel(config: VercelAIProviderConfig): LanguageModel {
@@ -314,8 +276,10 @@ function isReasoningLevel(v: string): v is ReasoningLevel {
  */
 const EFFORT_ALIASES: Readonly<Record<string, ReasoningLevel>> = { max: 'xhigh' };
 
-/** What a model may advertise in `reasoning_efforts`; anything else resolves to the provider default. */
+/** What a model may advertise in `reasoning_efforts`, lowest first; anything else resolves to the provider default. */
 export const SUPPORTED_REASONING_EFFORTS = [...COMMON_REASONING_LEVELS, 'max'] as const;
+
+export type ReasoningEffort = (typeof SUPPORTED_REASONING_EFFORTS)[number];
 
 /**
  * The effort travels on the top-level `reasoning` setting, which each adapter translates per model:
@@ -697,7 +661,7 @@ export function toUserContent(content: string | ChatCompletionContentPart[]): Us
  * - `'openai'`        → `openai.reasoningEncryptedContent`
  * - `'anthropic'`     → `anthropic.signature`
  * - `'google-gemini'` → per-tool-call `google.thoughtSignature`, no standalone reasoning block
- * - `'custom'`        → OpenAI-compatible ignores providerOptions, so the token has nowhere to go
+ * - OpenAI-compatible → whole signed blocks on the message, not a reasoning part
  *
  * Signatures attach when `source` (`type/name/model`) matches both provider type and
  * provider name. Missing/foreign source → reasoning text only.
@@ -725,34 +689,42 @@ export function toAssistantModelMessage({
     logger,
   });
   // Alibaba appends replayed thinking to the visible answer, and Qwen signs nothing to preserve.
-  if (Array.isArray(rawThinking) && provider !== 'alibaba') {
-    // Widen any[] → unknown[] so the in-guards below narrow safely.
-    const blocks: unknown[] = rawThinking;
-    for (const tb of blocks) {
-      if (
-        typeof tb === 'object' &&
-        tb !== null &&
-        'type' in tb &&
-        'thinking' in tb &&
-        tb.type === 'thinking' &&
-        typeof tb.thinking === 'string'
-      ) {
-        const signature = 'signature' in tb && typeof tb.signature === 'string' ? tb.signature : undefined;
-        let reasoningProviderOptions: ProviderOptions | undefined;
-        if (signature !== undefined && attachSignature) {
-          if (provider === 'openai') {
-            reasoningProviderOptions = { openai: { reasoningEncryptedContent: signature } };
-          } else if (provider === 'anthropic') {
-            reasoningProviderOptions = { anthropic: { signature } };
-          }
-        }
-        const reasoningPart: ReasoningPart = {
-          type: 'reasoning',
-          text: tb.thinking,
-          ...(reasoningProviderOptions !== undefined ? { providerOptions: reasoningProviderOptions } : {}),
-        };
-        parts.push(reasoningPart);
+  // Malformed entries are skipped rather than failing the whole message.
+  const thinkingBlocks =
+    provider === 'alibaba' || !Array.isArray(rawThinking)
+      ? []
+      : rawThinking.flatMap((tb: unknown) => {
+          const parsed = ThinkingBlockUnionSchema.safeParse(tb);
+          return parsed.success ? [parsed.data] : [];
+        });
+
+  // The gateway needs whole blocks on the message: the compatible adapter flattens reasoning parts
+  // into a bare `reasoning_content` string, which drops the signature and redacted blocks with it.
+  const gatewayThinking =
+    OPENAI_COMPATIBLE_PROVIDERS.has(provider) && attachSignature && needsWholeBlockReplay(thinkingBlocks)
+      ? thinkingBlocks
+      : undefined;
+
+  if (gatewayThinking === undefined) {
+    // Redacted blocks carry no text, so they cannot become a reasoning part.
+    for (const block of thinkingBlocks) {
+      if (block.type === 'redacted_thinking') {
+        continue;
       }
+      let reasoningProviderOptions: ProviderOptions | undefined;
+      if (block.signature !== undefined && attachSignature) {
+        if (provider === 'openai') {
+          reasoningProviderOptions = { openai: { reasoningEncryptedContent: block.signature } };
+        } else if (provider === 'anthropic') {
+          reasoningProviderOptions = { anthropic: { signature: block.signature } };
+        }
+      }
+      const reasoningPart: ReasoningPart = {
+        type: 'reasoning',
+        text: block.thinking,
+        ...(reasoningProviderOptions !== undefined ? { providerOptions: reasoningProviderOptions } : {}),
+      };
+      parts.push(reasoningPart);
     }
   }
 
@@ -806,6 +778,7 @@ export function toAssistantModelMessage({
   return {
     role: 'assistant',
     content: parts.length > 0 ? parts : [{ type: 'text', text: '' }],
+    ...(gatewayThinking !== undefined ? { providerOptions: thinkingBlocksReplayOptions(gatewayThinking) } : {}),
   };
 }
 
@@ -1016,6 +989,24 @@ export function buildStreamTextArgs(input: {
 // Stream mapping (SDK → harness chunks)
 // ---------------------------------------------------------------------------
 
+/**
+ * OpenAI-compatible endpoints bill cache writes and report them under the standard
+ * `prompt_tokens_details.cache_write_tokens`, but `@ai-sdk/openai-compatible` maps only
+ * `cached_tokens` and hardcodes the cache write to `undefined`. The mapped field can therefore
+ * never carry one on that adapter, while the forwarded `raw` payload still holds it. Token counts
+ * are non-negative integers, so anything else is dropped rather than failing `CompletionUsage`
+ * validation downstream.
+ * Drop this once https://github.com/vercel/ai/issues/25200 ships.
+ */
+function cacheWriteTokensFromRawUsage(raw: JSONObject | undefined): number | undefined {
+  const details: JSONValue | undefined = raw?.['prompt_tokens_details'];
+  if (!isPlainObject(details)) {
+    return undefined;
+  }
+  const value: unknown = details['cache_write_tokens'];
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
 /** Maps Vercel AI SDK LanguageModelUsage → harness CompletionUsage. */
 export function normalizeUsage(usage: {
   inputTokens: number | undefined;
@@ -1040,7 +1031,7 @@ export function normalizeUsage(usage: {
     output_tokens: output,
     total_tokens: input + output,
     cache_read_tokens: usage.inputTokenDetails.cacheReadTokens ?? undefined,
-    cache_write_tokens: usage.inputTokenDetails.cacheWriteTokens ?? undefined,
+    cache_write_tokens: usage.inputTokenDetails.cacheWriteTokens ?? cacheWriteTokensFromRawUsage(usage.raw),
     reasoning_tokens: usage.outputTokenDetails.reasoningTokens ?? undefined,
     cost_in_usd: typeof costInUsd === 'number' && costInUsd >= 0 ? costInUsd : undefined,
   };
@@ -1060,6 +1051,28 @@ export function describeStreamError(raw: unknown): string {
     return raw.message;
   }
   return describeUnknownError(raw);
+}
+
+/**
+ * Replaces the adapter's wording for a stream that closed with no finish reason. Its own text
+ * ("Response stream ended without a finish reason") reads as a harness bug rather than what it is:
+ * the provider hung up mid-answer.
+ */
+export const INTERRUPTED_RESPONSE_MESSAGE =
+  'Response interrupted: the model provider closed the stream before the response finished. Retry the request.';
+
+/**
+ * Adapters raise `InvalidResponseDataError` for malformed deltas too, so the error type alone does
+ * not identify the missing finish reason; match the adapter's wording for that one case.
+ */
+const MISSING_FINISH_REASON_PATTERN = /stream ended without a finish reason/i;
+
+/** Same as `describeStreamError`, for errors that arrived as a stream `error` part. */
+export function describeStreamPartError(raw: unknown): string {
+  if (InvalidResponseDataError.isInstance(raw) && MISSING_FINISH_REASON_PATTERN.test(raw.message)) {
+    return INTERRUPTED_RESPONSE_MESSAGE;
+  }
+  return describeStreamError(raw);
 }
 
 export function toStreamError(raw: unknown): Error {
@@ -1235,6 +1248,11 @@ export async function* mapStreamToChunks({
   const accumulatedThinking: ThinkingBlock[] = [];
   const thinkingByReasoningItem = new Map<string, ThinkingBlock>();
   let currentThinkingBlock: ThinkingBlock | null = null;
+  /**
+   * OpenAI-compatible gateways sign their thinking only in trailing metadata, never on the
+   * reasoning deltas, so these supersede the unsigned blocks accumulated above.
+   */
+  let signedThinking: ThinkingBlockUnion[] | undefined;
 
   /**
    * The block this reasoning part belongs to: the one already open for its item, or a new one.
@@ -1384,6 +1402,7 @@ export async function* mapStreamToChunks({
       case 'finish-step': {
         finalUsage = normalizeUsage(part.usage);
         finalFinishReason = mapFinishReason(part.finishReason);
+        signedThinking = readThinkingBlocks(part.providerMetadata) ?? signedThinking;
         yield {
           ...makeBase(),
           choices: [
@@ -1401,7 +1420,7 @@ export async function* mapStreamToChunks({
 
       case 'error': {
         const raw = part.error;
-        const message = describeStreamError(raw);
+        const message = describeStreamPartError(raw);
         // Preserve the original stream error as cause; toast/turn use .message only.
         const cause = raw instanceof Error ? raw : new Error(message);
         throw new Error(message, { cause });
@@ -1451,11 +1470,12 @@ export async function* mapStreamToChunks({
         : {}),
     }));
 
+  const thinkingBlocks: ThinkingBlockUnion[] = signedThinking ?? accumulatedThinking;
   const output: RawAssistantMessage = {
     role: 'assistant',
     content: accumulatedText || null,
     ...(accumulatedReasoning.length > 0 ? { reasoning_content: accumulatedReasoning } : {}),
-    ...(accumulatedThinking.length > 0 ? { thinking_blocks: accumulatedThinking } : {}),
+    ...(thinkingBlocks.length > 0 ? { thinking_blocks: thinkingBlocks } : {}),
     ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
   };
 

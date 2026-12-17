@@ -20,10 +20,6 @@ const TruefoundrySettingsBuilder = lazy(() => import('../containers/SettingsBuil
 const SchedulesPage = lazy(() =>
   import('../atoms/schedules/SchedulesPage.js').then(m => ({ default: m.SchedulesPage })),
 );
-const EnvironmentsPage = lazy(() =>
-  import('../atoms/environments/EnvironmentsPage.js').then(m => ({ default: m.EnvironmentsPage })),
-);
-
 export type StackChatPanelProps = {
   className?: string;
   /** Extra actions in the thread header (e.g. close for widget). */
@@ -42,16 +38,24 @@ export function StackChatPanel({ className, threadHeaderEnd }: StackChatPanelPro
   const AgentDetailsPage = useSlot('AgentDetailsPage');
   const AgentsLibrary = useSlot('AgentsLibrary');
   const SessionsPage = useSlot('SessionsPage');
+  const ArtifactsPage = useSlot('ArtifactsPage');
   const ShareChatButton = useSlot('ShareChatButton');
+  const SessionArtifactsToggleButton = useSlot('SessionArtifactsToggleButton');
   const SaveAgentButton = useSlot('SaveAgentButton');
+  const AgentUnsavedChangesStatus = useSlot('AgentUnsavedChangesStatus');
   const SelectAgentEmptyState = useSlot('SelectAgentEmptyState');
   const UserAvatar = useSlot('UserAvatar');
   const isIdle = shell?.mode.status === 'idle';
+  const closeSubViews = () => {
+    shell?.setLibraryOpen(false);
+    shell?.setSchedulesOpen(false);
+    shell?.setArtifactsOpen(false);
+  };
   const settingsOpen = shell?.settingsOpen === true;
   const libraryOpen = shell?.libraryOpen === true;
   const sessionsOpen = shell?.sessionsOpen === true;
   const schedulesOpen = shell?.schedulesOpen === true;
-  const environmentsOpen = shell?.environmentsOpen === true;
+  const artifactsOpen = shell?.artifactsOpen === true;
   const chatChromeActionsVisible = useChatChromeActionsVisible();
   const showNewActions = shell?.isNewChatEnabled !== false;
 
@@ -69,7 +73,7 @@ export function StackChatPanel({ className, threadHeaderEnd }: StackChatPanelPro
     }
     shell?.setSettingsOpen(false);
     shell?.setSchedulesOpen(false);
-    shell?.setEnvironmentsOpen(false);
+    shell?.setArtifactsOpen(false);
     void Promise.resolve(aui.threads().switchToNewThread()).catch(() => undefined);
   };
 
@@ -102,11 +106,11 @@ export function StackChatPanel({ className, threadHeaderEnd }: StackChatPanelPro
           </Suspense>
         </div>
       ) : sessionsOpen ? (
-        <div className="min-h-0 flex-1">
+        <div data-slot="aui_main-pane" className="relative min-h-0 flex-1">
           <SessionsPage />
         </div>
       ) : libraryOpen && shell?.libraryAgentId != null ? (
-        <div className="min-h-0 flex-1">
+        <div data-slot="aui_main-pane" className="relative min-h-0 flex-1">
           <AgentDetailsPage key={shell.libraryAgentId} agentId={shell.libraryAgentId} />
         </div>
       ) : libraryOpen ? (
@@ -131,7 +135,7 @@ export function StackChatPanel({ className, threadHeaderEnd }: StackChatPanelPro
             <SchedulesPage />
           </Suspense>
         </div>
-      ) : environmentsOpen ? (
+      ) : artifactsOpen ? (
         <div className="min-h-0 flex-1">
           <Suspense
             fallback={
@@ -146,7 +150,7 @@ export function StackChatPanel({ className, threadHeaderEnd }: StackChatPanelPro
               </div>
             }
           >
-            <EnvironmentsPage />
+            <ArtifactsPage />
           </Suspense>
         </div>
       ) : (
@@ -181,7 +185,9 @@ export function StackChatPanel({ className, threadHeaderEnd }: StackChatPanelPro
             title={<NamedAgentHeaderLabel />}
             end={
               <>
+                <AgentUnsavedChangesStatus />
                 <ResetAgentBuilderButton />
+                <SessionArtifactsToggleButton />
                 <ShareChatButton />
                 <ClearChatButton />
                 <SaveAgentButton />
@@ -195,15 +201,11 @@ export function StackChatPanel({ className, threadHeaderEnd }: StackChatPanelPro
       {/* Stable mount: only ShellActions needs to survive Settings / list / thread; host end chrome stays in the thread header. */}
       <footer className="flex shrink-0 items-center justify-between border-t border-border px-2 py-1.5">
         <div className="flex min-w-0 items-center gap-1">
-          {libraryOpen || schedulesOpen || environmentsOpen ? (
+          {libraryOpen || schedulesOpen || artifactsOpen ? (
             <button
               type="button"
               className={auiButtonClass({ variant: 'ghost', size: 'small' })}
-              onClick={() => {
-                shell?.setLibraryOpen(false);
-                shell?.setSchedulesOpen(false);
-                shell?.setEnvironmentsOpen(false);
-              }}
+              onClick={closeSubViews}
             >
               <Icon name="arrow-left" />
               Back to chat
