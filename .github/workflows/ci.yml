@@ -202,8 +202,6 @@ jobs:
 
   windows-test:
     name: Test (Windows)
-    # Not a required check; skip in the merge queue to save runner minutes.
-    if: github.event_name != 'merge_group'
     runs-on: windows-latest
     timeout-minutes: 30
 
@@ -379,34 +377,88 @@ jobs:
 
   # https://github.com/marketplace/actions/alls-green#why
   check:
+    name: Required CI Validation
     if: always()
     needs:
       - detect-changes
       - migration-order
       - typecheck-and-build
+      - windows-test
       - package-checks
       - chart-checks
       - store-tests
       - sdk-check
+
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+
     steps:
-      - name: Decide whether the needed jobs succeeded or failed
+      - name: Verify all applicable validation jobs
         env:
           DETECT_CHANGES: ${{ needs.detect-changes.result }}
           MIGRATION_ORDER: ${{ needs.migration-order.result }}
           TYPECHECK_AND_BUILD: ${{ needs.typecheck-and-build.result }}
+          WINDOWS_TEST: ${{ needs.windows-test.result }}
           PACKAGE_CHECKS: ${{ needs.package-checks.result }}
           CHART_CHECKS: ${{ needs.chart-checks.result }}
           STORE_TESTS: ${{ needs.store-tests.result }}
           SDK_CHECK: ${{ needs.sdk-check.result }}
+          PACKAGES: ${{ needs.detect-changes.outputs.packages }}
+          CHART_REQUIRED: ${{ needs.detect-changes.outputs.chart }}
+          STORE_REQUIRED: ${{ needs.detect-changes.outputs.store }}
+          SDK_REQUIRED: ${{ needs.detect-changes.outputs.openapi }}
+
         run: |
-          ok() { [ "$1" = success ] || [ "$1" = skipped ]; }
-          echo "detect-changes=$DETECT_CHANGES migration-order=$MIGRATION_ORDER typecheck-and-build=$TYPECHECK_AND_BUILD package-checks=$PACKAGE_CHECKS chart-checks=$CHART_CHECKS store-tests=$STORE_TESTS sdk-check=$SDK_CHECK"
-          [ "$DETECT_CHANGES" = success ] || exit 1
-          [ "$MIGRATION_ORDER" = success ] || exit 1
-          [ "$TYPECHECK_AND_BUILD" = success ] || exit 1
-          ok "$PACKAGE_CHECKS" || exit 1
-          ok "$CHART_CHECKS" || exit 1
-          ok "$STORE_TESTS" || exit 1
-          ok "$SDK_CHECK" || exit 1
+          set -euo pipefail
+
+          required() {
+            echo "$1: $2"
+            if [ "$2" != "success" ]; then
+              echo "::error::$1 did not succeed"
+              exit 1
+            fi
+          }
+
+          conditional() {
+            echo "$1: required=$2 result=$3"
+            case "$2" in
+              true)
+                required "$1" "$3"
+                ;;
+              false)
+                if [ "$3" != "skipped" ] && [ "$3" != "success" ]; then
+                  echo "::error::$1 returned an unexpected result"
+                  exit 1
+                fi
+                ;;
+              *)
+                echo "::error::$1 has an invalid requirement flag"
+                exit 1
+                ;;
+            esac
+          }
+
+          required "Change detection" "$DETECT_CHANGES"
+          required "Migration order" "$MIGRATION_ORDER"
+          required "Typecheck and build" "$TYPECHECK_AND_BUILD"
+          required "Windows tests" "$WINDOWS_TEST"
+
+          if ! jq -e 'type == "array"' <<< "$PACKAGES" >/dev/null; then
+            echo "::error::Invalid package matrix"
+            exit 1
+          fi
+
+          if [ "$(jq 'length' <<< "$PACKAGES")" -gt 0 ]; then
+            required "Package tests" "$PACKAGE_CHECKS"
+          elif [ "$PACKAGE_CHECKS" != "skipped" ] && [ "$PACKAGE_CHECKS" != "success" ]; then
+            echo "::error::Unexpected package test result"
+            exit 1
+          fi
+
+          conditional "Helm chart tests" "$CHART_REQUIRED" "$CHART_CHECKS"
+          conditional "Database store tests" "$STORE_REQUIRED" "$STORE_TESTS"
+          conditional "SDK consistency" "$SDK_REQUIRED" "$SDK_CHECK"
+
+          echo "All applicable technical CI checks passed."

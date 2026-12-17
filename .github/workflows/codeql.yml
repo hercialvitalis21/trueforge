@@ -12,8 +12,15 @@
 name: 'CodeQL Advanced'
 
 on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
   schedule:
     - cron: '0 9 * * 1'
+
+permissions:
+  contents: read
 
 jobs:
   analyze:
