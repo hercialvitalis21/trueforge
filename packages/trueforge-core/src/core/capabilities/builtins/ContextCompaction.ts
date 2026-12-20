@@ -1,9 +1,17 @@
 import { EventType, newEventId, type CompactionTrigger } from '../../events/schema';
 import type { ILLM, LLMCreateParams } from '../../llm/ILLM';
+import { getEmptyUsage } from '../../llm/LLMTypes';
+import { estimateTokensForString } from '../../llm/usage';
 import { getOperationMetrics } from '../../observability/operationMetrics';
 import type { AgentDefinition } from '../../runtime/AgentDefinition';
 import type { ContextMessage } from '../../runtime/AgentThread.types';
-import { internalSystemMessage, isInternalSystemMessage, isLLMContextMessage } from '../../runtime/contextUtils';
+import {
+  estimateTokensForContextMessages,
+  internalSystemMessage,
+  isInternalSystemMessage,
+  isLLMContextMessage,
+} from '../../runtime/contextUtils';
+import { resolveInputTokenBudget } from '../../runtime/contextWindow';
 import type { AgentCapability } from '../AgentCapability';
 import type {
   AgentContextProcessorOutput,
@@ -121,8 +129,6 @@ const CONTINUATION_MESSAGE = internalSystemMessage(
   'The above is the summarised context of the work so far. The Agent must not repeat or re-run any work that was already completed. If results were already obtained, the Agent should present them directly.',
 );
 Object.freeze(CONTINUATION_MESSAGE);
-// https://platform.openai.com/tokenizer
-const CONTINUATION_MESSAGE_TOKENS = 42;
 
 function formatAssistantContent(
   content: string | ({ type: 'text'; text: string } | { type: 'refusal'; refusal: string })[] | null | undefined,
@@ -184,10 +190,19 @@ function createSummarizationCandidate(context: ContextMessage[]) {
 export class ContextCompaction implements PreLLMAgentContextProcessor {
   private modelClient: ILLM;
   private compactionThresholdTokens: number;
+  private modelContextLength: number | undefined;
+  private modelParams: AgentDefinition['modelParams'];
 
-  constructor(input: { modelClient: ILLM; compactionThresholdTokens: number }) {
+  constructor(input: {
+    modelClient: ILLM;
+    compactionThresholdTokens: number;
+    modelContextLength: number | undefined;
+    modelParams: AgentDefinition['modelParams'];
+  }) {
     this.modelClient = input.modelClient;
     this.compactionThresholdTokens = input.compactionThresholdTokens;
+    this.modelContextLength = input.modelContextLength;
+    this.modelParams = input.modelParams;
   }
 
   async *processPreLLM(
@@ -195,6 +210,13 @@ export class ContextCompaction implements PreLLMAgentContextProcessor {
   ): AsyncGenerator<AgentContextProcessorOutput, void, unknown> {
     const contextTokens = execution.currentContextUsage.prompt_tokens + execution.currentContextUsage.completion_tokens;
     if (contextTokens + PROMPT_TOKENS < this.compactionThresholdTokens) {
+      return;
+    }
+
+    const latestUserIndex = findLatestRealUserMessageIndex(execution.context);
+    const olderContext = latestUserIndex >= 0 ? execution.context.slice(0, latestUserIndex) : execution.context;
+    const keptContext = latestUserIndex >= 0 ? execution.context.slice(latestUserIndex) : [];
+    if (!olderContext.some(message => isLLMContextMessage(message) && !isInternalSystemMessage(message))) {
       return;
     }
 
@@ -214,7 +236,13 @@ export class ContextCompaction implements PreLLMAgentContextProcessor {
     // Model identity is owned by modelClient — omit OpenAI's required `model` field.
     const body: LLMCreateParams = {
       messages: [
-        { role: 'user', content: createSummarizationCandidate(execution.context) },
+        {
+          role: 'user',
+          content: fitSummarizationCandidate(createSummarizationCandidate(olderContext), {
+            modelContextLength: this.modelContextLength,
+            modelParams: this.modelParams,
+          }),
+        },
         { role: 'user', content: PROMPT },
       ],
       stream: false,
@@ -228,11 +256,24 @@ export class ContextCompaction implements PreLLMAgentContextProcessor {
       });
     } catch (error) {
       getOperationMetrics()?.recordHarnessLimit({ limit: 'context_compaction_error' });
+      // A summarizer overflow must not fail the turn; the outbound request is fitted separately.
+      if (isContextWindowError(error)) {
+        yield {
+          type: EventType.THREAD_CONTEXT_COMPACTION_FINISHED,
+          id: newEventId(),
+          created_at: new Date().toISOString(),
+          trigger,
+          usage: getEmptyUsage(),
+          duration_ms: Math.max(0, Date.now() - startedAtMs),
+        };
+        return;
+      }
       throw error;
     }
     const duration_ms = Math.max(0, Date.now() - startedAtMs);
     getOperationMetrics()?.recordHarnessLimit({ limit: 'context_compaction' });
-    const context: ContextMessage[] = [{ role: 'assistant', content: response.output.content }, CONTINUATION_MESSAGE];
+    const summaryMessage: ContextMessage = { role: 'assistant', content: response.output.content };
+    const context: ContextMessage[] = [summaryMessage, CONTINUATION_MESSAGE, ...keptContext];
 
     yield {
       type: EventType.THREAD_CONTEXT_COMPACTION_FINISHED,
@@ -251,12 +292,67 @@ export class ContextCompaction implements PreLLMAgentContextProcessor {
       context: context,
       current_context_usage: {
         // Approximate post-compaction budget; omits tool-definition tokens and refreshes on the next LLM call.
-        prompt_tokens: response.usage.input_tokens + CONTINUATION_MESSAGE_TOKENS,
+        prompt_tokens: estimateTokensForContextMessages([summaryMessage, CONTINUATION_MESSAGE, ...keptContext])
+          .prompt_tokens,
         completion_tokens: 0,
       },
       usage: response.usage,
     };
   }
+}
+
+function findLatestRealUserMessageIndex(context: readonly ContextMessage[]): number {
+  for (let index = context.length - 1; index >= 0; index -= 1) {
+    const message = context[index];
+    if (
+      message !== undefined &&
+      isLLMContextMessage(message) &&
+      message.role === 'user' &&
+      !isInternalSystemMessage(message)
+    ) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function fitSummarizationCandidate(
+  candidate: string,
+  compaction: { modelContextLength: number | undefined; modelParams: AgentDefinition['modelParams'] },
+): string {
+  const contextLength = compaction.modelContextLength;
+  if (contextLength === undefined || contextLength <= 0) {
+    return candidate;
+  }
+  const maxCompletionTokens = modelParamNumber(compaction.modelParams, 'max_completion_tokens');
+  const maxTokens = modelParamNumber(compaction.modelParams, 'max_tokens');
+  const inputBudget = resolveInputTokenBudget({
+    contextLength,
+    reservedOutputTokens: maxCompletionTokens ?? maxTokens,
+  });
+  if (inputBudget === undefined) {
+    return candidate;
+  }
+  const candidateBudget = Math.max(1, inputBudget - PROMPT_TOKENS);
+  const candidateTokens = estimateTokensForString(candidate);
+  if (candidateTokens <= candidateBudget) {
+    return candidate;
+  }
+  const keepChars = Math.max(1, Math.floor(candidateBudget * 4));
+  return candidate.slice(-keepChars);
+}
+
+function modelParamNumber(params: AgentDefinition['modelParams'], key: string): number | undefined {
+  if (params === undefined) {
+    return undefined;
+  }
+  const value: unknown = params[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function isContextWindowError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /context window|context length|maximum context|too many tokens|token limit/i.test(message);
 }
 
 export interface ContextCompactionSettings {
@@ -278,6 +374,8 @@ export function contextCompaction(options: {
       new ContextCompaction({
         modelClient: options.definition.modelClient,
         compactionThresholdTokens: threshold,
+        modelContextLength: options.definition.modelProperties?.contextLength,
+        modelParams: options.definition.modelParams,
       }),
     ],
   };
