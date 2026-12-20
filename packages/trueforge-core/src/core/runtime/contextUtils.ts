@@ -25,6 +25,7 @@ import type {
   LLMContextMessage,
 } from './AgentThread.types';
 import type { CurrentContextUsage } from './contextUsage';
+import { estimateTokensForMessageContent } from './contextWindow';
 import type { UserMessage } from './UserInputMessage';
 
 export const SYSTEM_TAG_START = '<tfy-internal>';
@@ -164,15 +165,7 @@ export function estimateTokensForContextMessages(messages: ContextMessage[]): Cu
 
   for (const b of messages) {
     if ('content' in b && b.content) {
-      if (typeof b.content === 'string') {
-        tokenCount += estimateTokensForString(b.content);
-      } else if (Array.isArray(b.content)) {
-        for (const part of b.content) {
-          if ('text' in part && typeof part.text === 'string') {
-            tokenCount += estimateTokensForString(part.text);
-          }
-        }
-      }
+      tokenCount += estimateTokensForMessageContent(b.content);
     }
 
     if ('tool_calls' in b && b.tool_calls) {
