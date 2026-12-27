@@ -102,6 +102,7 @@ import {
   toEnrichedToolCall,
   toToolCallInfo,
 } from './contextUtils';
+import { fitLlmRequestToContextWindow } from './contextWindow';
 import { DeferredTool } from './DeferredTool';
 import { finishReasonErrorMessage } from './finishReasonError';
 import { createEmptyAgentThreadMetrics, updateMetricsFromUsage, type AgentThreadMetrics } from './metrics';
@@ -1230,7 +1231,10 @@ export class AgentThread {
       yield event;
     }
 
-    const requestBody = this.transformToLLMRequest(tools);
+    const requestBody = fitLlmRequestToContextWindow({
+      request: this.transformToLLMRequest(tools),
+      contextLength: this.definition.modelProperties?.contextLength,
+    });
     // Duration includes the provider stream and each delta's drain. appendToContext stays outside.
     const requestStartedMs = performance.now();
     const llmStream = this.definition.modelClient.create(requestBody);
