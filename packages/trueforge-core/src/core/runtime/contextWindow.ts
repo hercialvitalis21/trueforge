@@ -1,17 +1,21 @@
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat';
 import type { LLMCreateParamsStreaming } from '../llm/ILLM';
 import { estimateTokensForString, resolveMaxOutputTokens } from '../llm/usage';
-
-/** Must match `SYSTEM_TAG_START` in contextUtils. Kept local to avoid an import cycle. */
-const INTERNAL_SYSTEM_TAG_START = '<tfy-internal>';
+import { SYSTEM_TAG_END, SYSTEM_TAG_START } from './internalSystemTag';
 
 /** Leave headroom because token counts are estimated, not tokenizer-exact. */
 const INPUT_BUDGET_RATIO = 0.95;
 const MESSAGE_OVERHEAD_TOKENS = 4;
 const TOOL_OVERHEAD_TOKENS = 8;
-/** Image tokens scale with decoded bytes, not the base64 character count. */
-const IMAGE_BYTES_PER_TOKEN = 32;
-const MIN_IMAGE_TOKENS = 256;
+const MIN_IMAGE_TOKENS = 85;
+/** Used when an image payload does not expose dimensions. Conservative high-detail ceiling. */
+const UNKNOWN_IMAGE_TOKENS = 3278;
+const OPENAI_MAX_IMAGE_SIDE = 2048;
+const OPENAI_SHORT_IMAGE_SIDE = 768;
+const OPENAI_TILE_SIZE = 512;
+const OPENAI_TILE_TOKENS = 170;
+const ANTHROPIC_MAX_IMAGE_SIDE = 1568;
+const ANTHROPIC_PIXELS_PER_TOKEN = 750;
 
 export const CONTEXT_OMISSION_NOTE =
   'Earlier conversation was omitted to fit the selected model context window. The latest user message is unchanged.';
@@ -32,8 +36,10 @@ export function resolveInputTokenBudget(input: {
     return undefined;
   }
   const reservedOutput = input.reservedOutputTokens ?? 0;
-  const rawBudget =
-    reservedOutput > 0 && reservedOutput < contextLength ? contextLength - reservedOutput : contextLength;
+  if (reservedOutput > 0 && reservedOutput >= contextLength) {
+    return 0;
+  }
+  const rawBudget = reservedOutput > 0 ? contextLength - reservedOutput : contextLength;
   return Math.max(1, Math.floor(rawBudget * INPUT_BUDGET_RATIO));
 }
 
@@ -43,6 +49,7 @@ export function estimateTokensForChatRequest(request: LLMCreateParamsStreaming):
     total += estimateTokensForChatMessage(message);
   }
   total += estimateTokensForTools(request.tools);
+  total += estimateTokensForResponseFormat(request.response_format);
   return total;
 }
 
@@ -55,6 +62,13 @@ export function estimateTokensForTools(tools: readonly ChatCompletionTool[] | un
     total += estimateTokensForString(JSON.stringify(tool)) + TOOL_OVERHEAD_TOKENS;
   }
   return total;
+}
+
+export function estimateTokensForResponseFormat(responseFormat: unknown): number {
+  if (responseFormat === undefined || responseFormat === null) {
+    return 0;
+  }
+  return estimateTokensForString(JSON.stringify(responseFormat));
 }
 
 export function estimateTokensForChatMessage(message: ChatCompletionMessageParam): number {
@@ -74,9 +88,34 @@ export function estimateTokensForChatMessage(message: ChatCompletionMessageParam
         total += estimateTokensForString(toolCall.function.arguments);
       }
     }
+    total += estimateTokensForThinkingBlocks(Reflect.get(message, 'thinking_blocks'));
     return total;
   }
   total += estimateTokensForMessageContent(message.content);
+  return total;
+}
+
+export function estimateTokensForThinkingBlocks(blocks: unknown): number {
+  if (!Array.isArray(blocks)) {
+    return 0;
+  }
+  let total = 0;
+  for (const block of blocks) {
+    if (typeof block !== 'object' || block === null) {
+      continue;
+    }
+    if (Reflect.get(block, 'type') !== 'thinking') {
+      continue;
+    }
+    const thinking: unknown = Reflect.get(block, 'thinking');
+    if (typeof thinking === 'string') {
+      total += estimateTokensForString(thinking);
+    }
+    const signature: unknown = Reflect.get(block, 'signature');
+    if (typeof signature === 'string') {
+      total += estimateTokensForString(signature);
+    }
+  }
   return total;
 }
 
@@ -108,10 +147,16 @@ function estimateTokensForContentPart(part: unknown): number {
     return estimateTokensForString(part.refusal);
   }
   if (part.type === 'image_url' && 'image_url' in part && isUrlPart(part.image_url)) {
-    return estimateTokensForImageUrl(part.image_url.url);
+    return estimateTokensForImageUrl({
+      url: part.image_url.url,
+      detail: imageDetail(part.image_url),
+    });
   }
-  if (part.type === 'file' && 'file' in part && isFilePart(part.file)) {
-    return estimateTokensForFilePart(part.file);
+  if (part.type === 'file' && 'file' in part) {
+    const file = readFilePart(part.file);
+    if (file !== undefined) {
+      return estimateTokensForFilePart(file);
+    }
   }
   if (part.type === 'input_audio' && 'input_audio' in part && isAudioPart(part.input_audio)) {
     return Math.max(MIN_IMAGE_TOKENS, Math.ceil(decodedByteLength(part.input_audio.data) / 4));
@@ -123,19 +168,99 @@ function isUrlPart(value: unknown): value is { url: string } {
   return typeof value === 'object' && value !== null && 'url' in value && typeof value.url === 'string';
 }
 
-function isFilePart(value: unknown): value is { file_data?: string; filename?: string; file_id?: string } {
-  return typeof value === 'object' && value !== null;
-}
-
 function isAudioPart(value: unknown): value is { data: string } {
   return typeof value === 'object' && value !== null && 'data' in value && typeof value.data === 'string';
 }
 
-function estimateTokensForImageUrl(url: string): number {
-  return Math.max(MIN_IMAGE_TOKENS, Math.ceil(decodedByteLength(url) / IMAGE_BYTES_PER_TOKEN));
+interface FilePartFields {
+  file_data: string | undefined;
+  filename: string | undefined;
+  file_id: string | undefined;
 }
 
-function estimateTokensForFilePart(file: { file_data?: string; filename?: string; file_id?: string }): number {
+function readOptionalString(value: object, key: string): string | undefined {
+  const field: unknown = Reflect.get(value, key);
+  return typeof field === 'string' ? field : undefined;
+}
+
+function readFilePart(value: unknown): FilePartFields | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  return {
+    file_data: readOptionalString(value, 'file_data'),
+    filename: readOptionalString(value, 'filename'),
+    file_id: readOptionalString(value, 'file_id'),
+  };
+}
+
+function imageDetail(value: unknown): 'low' | 'high' | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const detail: unknown = Reflect.get(value, 'detail');
+  if (detail === 'low' || detail === 'high') {
+    return detail;
+  }
+  return undefined;
+}
+
+function estimateTokensForImageUrl(input: { url: string; detail: 'low' | 'high' | undefined }): number {
+  if (input.detail === 'low') {
+    return MIN_IMAGE_TOKENS;
+  }
+  const dimensions = readImageDimensions(input.url);
+  if (dimensions === undefined) {
+    return UNKNOWN_IMAGE_TOKENS;
+  }
+  return Math.max(MIN_IMAGE_TOKENS, estimateTokensForImageDimensions(dimensions));
+}
+
+function estimateTokensForImageDimensions(dimensions: { width: number; height: number }): number {
+  return Math.max(estimateOpenAIImageTokens(dimensions), estimateAnthropicImageTokens(dimensions));
+}
+
+function estimateOpenAIImageTokens(dimensions: { width: number; height: number }): number {
+  const fitted = fitImageSides({
+    width: dimensions.width,
+    height: dimensions.height,
+    maxSide: OPENAI_MAX_IMAGE_SIDE,
+  });
+  const shortSide = Math.min(fitted.width, fitted.height);
+  const scaled =
+    shortSide > OPENAI_SHORT_IMAGE_SIDE
+      ? fitImageSides({
+          width: fitted.width,
+          height: fitted.height,
+          maxSide: Math.round((Math.max(fitted.width, fitted.height) * OPENAI_SHORT_IMAGE_SIDE) / shortSide),
+        })
+      : fitted;
+  const tiles = Math.ceil(scaled.width / OPENAI_TILE_SIZE) * Math.ceil(scaled.height / OPENAI_TILE_SIZE);
+  return MIN_IMAGE_TOKENS + OPENAI_TILE_TOKENS * tiles;
+}
+
+function estimateAnthropicImageTokens(dimensions: { width: number; height: number }): number {
+  const fitted = fitImageSides({
+    width: dimensions.width,
+    height: dimensions.height,
+    maxSide: ANTHROPIC_MAX_IMAGE_SIDE,
+  });
+  return Math.ceil((fitted.width * fitted.height) / ANTHROPIC_PIXELS_PER_TOKEN);
+}
+
+function fitImageSides(input: { width: number; height: number; maxSide: number }): { width: number; height: number } {
+  const longest = Math.max(input.width, input.height);
+  if (longest <= input.maxSide) {
+    return { width: input.width, height: input.height };
+  }
+  const scale = input.maxSide / longest;
+  return {
+    width: Math.max(1, Math.round(input.width * scale)),
+    height: Math.max(1, Math.round(input.height * scale)),
+  };
+}
+
+function estimateTokensForFilePart(file: FilePartFields): number {
   let total = 0;
   if (file.filename !== undefined) {
     total += estimateTokensForString(file.filename);
@@ -148,7 +273,7 @@ function estimateTokensForFilePart(file: { file_data?: string; filename?: string
   }
   const mime = mimeFromDataUrl(file.file_data);
   if (mime?.startsWith('image/')) {
-    return total + estimateTokensForImageUrl(file.file_data);
+    return total + estimateTokensForImageUrl({ url: file.file_data, detail: undefined });
   }
   if (mime?.startsWith('text/') || mime === 'application/json') {
     return total + estimateTokensForString(decodeDataUrlText(file.file_data));
@@ -168,6 +293,114 @@ function decodedByteLength(value: string): number {
     return Math.floor((payload.length * 3) / 4);
   }
   return payload.length;
+}
+
+function decodeDataUrlBytes(value: string): Buffer | undefined {
+  if (!value.startsWith('data:')) {
+    return undefined;
+  }
+  const comma = value.indexOf(',');
+  if (comma < 0) {
+    return undefined;
+  }
+  const payload = value.slice(comma + 1);
+  try {
+    if (value.includes(';base64,')) {
+      return Buffer.from(payload, 'base64');
+    }
+    return Buffer.from(payload, 'utf8');
+  } catch (error) {
+    throw new Error('Failed to decode attachment bytes for context estimation', { cause: error });
+  }
+}
+
+function readImageDimensions(url: string): { width: number; height: number } | undefined {
+  const bytes = decodeDataUrlBytes(url);
+  if (bytes === undefined) {
+    return undefined;
+  }
+  const dimensions =
+    readPngDimensions(bytes) ?? readGifDimensions(bytes) ?? readJpegDimensions(bytes) ?? readWebpDimensions(bytes);
+  if (dimensions === undefined || dimensions.width <= 0 || dimensions.height <= 0) {
+    return undefined;
+  }
+  return dimensions;
+}
+
+function readPngDimensions(bytes: Buffer): { width: number; height: number } | undefined {
+  if (bytes.length < 24) {
+    return undefined;
+  }
+  if (bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) {
+    return undefined;
+  }
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+function readGifDimensions(bytes: Buffer): { width: number; height: number } | undefined {
+  if (bytes.length < 10 || bytes.toString('ascii', 0, 3) !== 'GIF') {
+    return undefined;
+  }
+  return { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
+}
+
+function readJpegDimensions(bytes: Buffer): { width: number; height: number } | undefined {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    return undefined;
+  }
+  let offset = 2;
+  while (offset + 8 < bytes.length) {
+    if (bytes[offset] !== 0xff) {
+      offset += 1;
+      continue;
+    }
+    const marker = bytes[offset + 1];
+    if (marker === undefined) {
+      return undefined;
+    }
+    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      offset += 2;
+      continue;
+    }
+    if (offset + 3 >= bytes.length) {
+      return undefined;
+    }
+    const length = bytes.readUInt16BE(offset + 2);
+    if (length < 2) {
+      return undefined;
+    }
+    const isStartOfFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (isStartOfFrame) {
+      if (offset + 8 >= bytes.length) {
+        return undefined;
+      }
+      return { height: bytes.readUInt16BE(offset + 5), width: bytes.readUInt16BE(offset + 7) };
+    }
+    offset += 2 + length;
+  }
+  return undefined;
+}
+
+function readWebpDimensions(bytes: Buffer): { width: number; height: number } | undefined {
+  if (bytes.length < 30 || bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WEBP') {
+    return undefined;
+  }
+  const chunk = bytes.toString('ascii', 12, 16);
+  if (chunk === 'VP8X' && bytes.length >= 30) {
+    const width = 1 + (bytes[24] ?? 0) + ((bytes[25] ?? 0) << 8) + ((bytes[26] ?? 0) << 16);
+    const height = 1 + (bytes[27] ?? 0) + ((bytes[28] ?? 0) << 8) + ((bytes[29] ?? 0) << 16);
+    return { width, height };
+  }
+  if (chunk === 'VP8 ' && bytes.length >= 30) {
+    const width = ((bytes[27] ?? 0) << 8) | (bytes[26] ?? 0);
+    const height = ((bytes[29] ?? 0) << 8) | (bytes[28] ?? 0);
+    return { width: width & 0x3fff, height: height & 0x3fff };
+  }
+  if (chunk === 'VP8L' && bytes.length >= 25) {
+    const bits = (bytes[21] ?? 0) | ((bytes[22] ?? 0) << 8) | ((bytes[23] ?? 0) << 16) | ((bytes[24] ?? 0) << 24);
+    return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+  }
+  return undefined;
 }
 
 function decodeDataUrlText(value: string): string {
@@ -190,7 +423,7 @@ export function isRealUserChatMessage(message: ChatCompletionMessageParam): bool
   if (message.role !== 'user') {
     return false;
   }
-  return !(typeof message.content === 'string' && message.content.startsWith(INTERNAL_SYSTEM_TAG_START));
+  return !(typeof message.content === 'string' && message.content.startsWith(SYSTEM_TAG_START));
 }
 
 /**
@@ -229,7 +462,7 @@ export function fitChatMessagesToBudget(input: {
   const olderSegments = segments.slice(0, -1);
   const omission: ChatCompletionMessageParam = {
     role: 'user',
-    content: `${INTERNAL_SYSTEM_TAG_START}${CONTEXT_OMISSION_NOTE}</tfy-internal>`,
+    content: `${SYSTEM_TAG_START}${CONTEXT_OMISSION_NOTE}${SYSTEM_TAG_END}`,
   };
   const omissionTokens = estimateTokensForChatMessage(omission);
 
@@ -320,15 +553,27 @@ export function fitLlmRequestToContextWindow(input: {
   if (inputBudget === undefined) {
     return input.request;
   }
+  if (inputBudget <= 0) {
+    throw new ContextWindowExceededError(
+      `The configured output token limit leaves no room in the selected model's context window. Lower the output limit and try again.`,
+    );
+  }
   if (estimateTokensForChatRequest(input.request) <= inputBudget) {
     return input.request;
+  }
+  const responseFormatTokens = estimateTokensForResponseFormat(input.request.response_format);
+  const messageBudget = inputBudget - responseFormatTokens;
+  if (messageBudget <= 0) {
+    throw new ContextWindowExceededError(
+      `The response format exceeds the selected model's context window. Shorten the response format and try again.`,
+    );
   }
   return {
     ...input.request,
     messages: fitChatMessagesToBudget({
       messages: input.request.messages,
       tools: input.request.tools,
-      inputBudget,
+      inputBudget: messageBudget,
     }),
   };
 }

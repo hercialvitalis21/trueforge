@@ -21,6 +21,18 @@ function textMessage(role: 'user' | 'assistant' | 'system', content: string): Ch
   return { role, content };
 }
 
+function pngDataUrl(input: { width: number; height: number; padBytes: number }): string {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(input.width, 0);
+  ihdrData.writeUInt32BE(input.height, 4);
+  ihdrData[8] = 8;
+  ihdrData[9] = 2;
+  const ihdr = Buffer.concat([Buffer.from([0, 0, 0, 13]), Buffer.from('IHDR'), ihdrData, Buffer.alloc(4)]);
+  const bytes = Buffer.concat([signature, ihdr, Buffer.alloc(input.padBytes)]);
+  return `data:image/png;base64,${bytes.toString('base64')}`;
+}
+
 // eslint-disable-next-line @typescript-eslint/require-await -- async generator fixture, not awaiting I/O
 async function* textReplyStream(
   content: string,
@@ -95,7 +107,63 @@ describe('context window fitting', () => {
       content: [{ type: 'text', text: 'see this' }],
     });
     expect(tokens).toBeGreaterThan(textOnly);
-    expect(tokens).toBeLessThan(image.length / 4);
+    expect(tokens).toBeLessThan(image.length);
+  });
+
+  it('keeps a large encoded image inside a 128k window when dimensions are known', () => {
+    const image = pngDataUrl({ width: 1024, height: 1024, padBytes: 4_196_671 });
+    const fitted = fitLlmRequestToContextWindow({
+      contextLength: 128_000,
+      request: {
+        stream: true,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'describe this image' },
+              { type: 'image_url', image_url: { url: image } },
+            ],
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(fitted.messages)).toContain('describe this image');
+    expect(estimateTokensForChatMessage(fitted.messages[0] ?? { role: 'user', content: '' })).toBeLessThan(10_000);
+  });
+
+  it('counts replayed thinking blocks on assistant tool turns', () => {
+    const thinking = 'reason '.repeat(400);
+    const withoutThinking = estimateTokensForChatMessage({
+      role: 'assistant',
+      content: null,
+      tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{}' } }],
+    });
+    const withThinking = estimateTokensForChatMessage({
+      role: 'assistant',
+      content: null,
+      tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{}' } }],
+      ...{ thinking_blocks: [{ type: 'thinking', thinking }] },
+    });
+    expect(withThinking).toBeGreaterThan(withoutThinking + 500);
+  });
+
+  it('rejects an output reservation that leaves no input budget', () => {
+    expect(
+      resolveInputTokenBudget({
+        contextLength: 1000,
+        reservedOutputTokens: 1000,
+      }),
+    ).toBe(0);
+    expect(() =>
+      fitLlmRequestToContextWindow({
+        contextLength: 1000,
+        request: {
+          stream: true,
+          max_completion_tokens: 1000,
+          messages: [textMessage('user', 'hello')],
+        },
+      }),
+    ).toThrow(/output token limit leaves no room/);
   });
 
   it('includes attachment tokens in persisted context estimates', () => {

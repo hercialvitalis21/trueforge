@@ -233,6 +233,7 @@ export class ContextCompaction implements PreLLMAgentContextProcessor {
       trigger,
     };
 
+    const reservedOutputTokens = resolveSummarizerOutputTokens(this.modelParams);
     // Model identity is owned by modelClient — omit OpenAI's required `model` field.
     const body: LLMCreateParams = {
       messages: [
@@ -240,12 +241,13 @@ export class ContextCompaction implements PreLLMAgentContextProcessor {
           role: 'user',
           content: fitSummarizationCandidate(createSummarizationCandidate(olderContext), {
             modelContextLength: this.modelContextLength,
-            modelParams: this.modelParams,
+            reservedOutputTokens,
           }),
         },
         { role: 'user', content: PROMPT },
       ],
       stream: false,
+      ...(reservedOutputTokens !== undefined ? { max_completion_tokens: reservedOutputTokens } : {}),
     };
 
     const startedAtMs = Date.now();
@@ -316,22 +318,27 @@ function findLatestRealUserMessageIndex(context: readonly ContextMessage[]): num
   return -1;
 }
 
+function resolveSummarizerOutputTokens(modelParams: AgentDefinition['modelParams']): number | undefined {
+  return modelParamNumber(modelParams, 'max_completion_tokens') ?? modelParamNumber(modelParams, 'max_tokens');
+}
+
 function fitSummarizationCandidate(
   candidate: string,
-  compaction: { modelContextLength: number | undefined; modelParams: AgentDefinition['modelParams'] },
+  compaction: { modelContextLength: number | undefined; reservedOutputTokens: number | undefined },
 ): string {
   const contextLength = compaction.modelContextLength;
   if (contextLength === undefined || contextLength <= 0) {
     return candidate;
   }
-  const maxCompletionTokens = modelParamNumber(compaction.modelParams, 'max_completion_tokens');
-  const maxTokens = modelParamNumber(compaction.modelParams, 'max_tokens');
   const inputBudget = resolveInputTokenBudget({
     contextLength,
-    reservedOutputTokens: maxCompletionTokens ?? maxTokens,
+    reservedOutputTokens: compaction.reservedOutputTokens,
   });
   if (inputBudget === undefined) {
     return candidate;
+  }
+  if (inputBudget <= 0) {
+    return '';
   }
   const candidateBudget = Math.max(1, inputBudget - PROMPT_TOKENS);
   const candidateTokens = estimateTokensForString(candidate);

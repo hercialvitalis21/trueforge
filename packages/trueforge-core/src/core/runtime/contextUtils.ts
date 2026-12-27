@@ -25,11 +25,11 @@ import type {
   LLMContextMessage,
 } from './AgentThread.types';
 import type { CurrentContextUsage } from './contextUsage';
-import { estimateTokensForMessageContent } from './contextWindow';
+import { estimateTokensForMessageContent, estimateTokensForThinkingBlocks } from './contextWindow';
+import { SYSTEM_TAG_END, SYSTEM_TAG_START } from './internalSystemTag';
 import type { UserMessage } from './UserInputMessage';
 
-export const SYSTEM_TAG_START = '<tfy-internal>';
-const SYSTEM_TAG_END = '</tfy-internal>';
+export { SYSTEM_TAG_START };
 export const INTERNAL_SYSTEM_PROMPT = dedent`
 Messages wrapped in tfy-internal tags contain information hidden from the user. The Agent must keep this information in mind when conversing with the user.
 The Agent must never generate any content with tfy-internal tags.
@@ -173,6 +173,10 @@ export function estimateTokensForContextMessages(messages: ContextMessage[]): Cu
         tokenCount += estimateTokensForString(toolCall.function.name);
         tokenCount += estimateTokensForString(toolCall.function.arguments);
       }
+    }
+
+    if ('thinking_blocks' in b) {
+      tokenCount += estimateTokensForThinkingBlocks(b.thinking_blocks);
     }
 
     if ('tool_call_id' in b && b.tool_call_id) {
